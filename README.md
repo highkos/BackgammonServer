@@ -1,0 +1,288 @@
+# Backgammon Server
+
+Online tavla oyunu için **otoriter (server-authoritative)** sunucu altyapısı.
+ASP.NET Core + MagicOnion (gRPC/HTTP2 + MessagePack). İstemci Unity/C# (Android,
+Google Play hedefli).
+
+> **Durum: Aşama 0 tamamlandı.** Bu depoda şu an yalnızca dokümanlar ve derleme/
+> paket yapılandırması var. Üretim kodu Aşama 1'de yazılacak.
+
+---
+
+## İçindekiler
+
+- [Mimari ilke](#mimari-ilke)
+- [Çözüm yapısı](#çözüm-yapısı)
+- [Sürümler](#sürümler)
+- [Hızlı başlangıç](#hızlı-başlangıç)
+- [Geliştirme: cleartext (h2c) vs TLS](#geliştirme-cleartext-h2c-vs-tls)
+- [Sırlar](#sırlar)
+- [Gerçek tavla motoru ve bot adaptörü](#gerçek-tavla-motoru-ve-bot-adaptörü)
+- [Dokümanlar](#dokümanlar)
+- [Testler](#testler)
+- [Lisans](#lisans)
+
+---
+
+## Mimari ilke
+
+**Kural kodu tek kopya, saf C#.**
+
+- `Backgammon.Rules` sunucu tarafından **proje referansıyla** kullanılır.
+- Kural kodu **hiçbir dile çevrilmez**, yeniden yazılmaz, ikinci kopya tutulmaz.
+- `Backgammon.Rules` `netstandard2.1` olarak derlenir; **Unity 2022.3 LTS** aynı
+  DLL'i kullanır.
+- `Backgammon.Rules`'un sunucu, Unity veya veritabanı bağımlılığı **yoktur**;
+  deterministiktir, statik global durum tutmaz.
+
+Ayrıntı ve kanıt: [`docs/ARCHITECTURE.md` §4](docs/ARCHITECTURE.md).
+
+---
+
+## Çözüm yapısı
+
+```text
+BackgammonServer/
+├── global.json                     # SDK 10.0.403 (sabit)
+├── Directory.Build.props           # LangVersion 9.0, Nullable, warnings-as-errors
+├── Directory.Packages.props        # Merkezî paket sürümleri (CPM)
+├── appsettings.Secrets.example.json
+├── docs/
+│   ├── ARCHITECTURE.md
+│   ├── PROTOCOL.md
+│   ├── DECISIONS.md
+│   ├── RUNBOOK.md
+│   ├── UNITY_INTEGRATION.md
+│   └── PRIVACY.md
+├── scripts/                        # servis kurulum, yedekleme
+├── src/
+│   ├── Backgammon.Contracts/       # netstandard2.1 — hub arayüzleri, DTO'lar
+│   ├── Backgammon.Rules/           # netstandard2.1 — IGameRules, IBotBrain
+│   ├── Backgammon.Client/          # netstandard2.1 — UI'dan bağımsız istemci
+│   ├── Backgammon.Server/          # net10.0 — ASP.NET Core + MagicOnion
+│   └── Backgammon.TestClient/      # net10.0 — konsol senaryo istemcisi
+└── tests/
+	└── Backgammon.Tests/           # net10.0 — xUnit birim + entegrasyon
+```
+
+Bağımlılık yönü **tek taraflıdır**:
+
+```text
+Server ──► Rules ──► Contracts
+   │                     ▲
+   └──► Client ──────────┘
+TestClient ──► Client, Contracts
+Tests ──► hepsi
+```
+
+`Contracts` hiçbir şeye bağımlı değildir. `Rules` yalnızca `Contracts`'a bağımlıdır.
+
+---
+
+## Sürümler
+
+| Bileşen | Sürüm | Gerekçe |
+| --- | --- | --- |
+| .NET SDK | **10.0.403** | En yeni LTS; Server 2016 resmî destekli |
+| .NET hedefi (sunucu) | `net10.0` | LTS, destek 2028-11-14 |
+| .NET hedefi (paylaşılan) | `netstandard2.1` | Unity 2022.3 uyumu |
+| C# dili (paylaşılan) | **9.0** | Unity 2022.3 derleyici sınırı |
+| MagicOnion | **7.11.0** | Unity 2022.3+ ve .NET 10 desteği |
+| MessagePack | **3.1.12** | GHSA-qhrr-8q5h-9q3h güvenlik düzeltmesi |
+| EF Core | 10.0.15 | SQLite; PostgreSQL'e geçiş yolu açık |
+| Serilog | 10.0.0 / 7.0.0 | Dosyaya döner günlükleme |
+
+Tüm sürümler `Directory.Packages.props` içinde sabittir. Gerekçeler:
+[`docs/DECISIONS.md`](docs/DECISIONS.md).
+
+---
+
+## Hızlı başlangıç
+
+### Gereksinimler
+
+- Windows 10/11 (geliştirme) veya Windows Server 2016+ (canlı)
+- .NET SDK 10.0.403
+- PowerShell 5.1+
+
+### Derleme
+
+```powershell
+dotnet restore
+dotnet build -c Release
+```
+
+### Testler
+
+```powershell
+dotnet test
+```
+
+### Sunucuyu çalıştırma (geliştirme)
+
+```powershell
+cd src\Backgammon.Server
+dotnet run
+```
+
+### Konsol test istemcisi
+
+```powershell
+dotnet run --project src\Backgammon.TestClient -- --scenario smoke
+```
+
+---
+
+## Geliştirme: cleartext (h2c) vs TLS
+
+Android **cleartext HTTP/2'ye izin vermez**; canlıda TLS zorunludur. Geliştirmede
+ikisi de desteklenir ve yapılandırmayla seçilir.
+
+### Geliştirme — cleartext (h2c)
+
+`appsettings.Development.json`:
+
+```json
+{
+  "Transport": { "Mode": "H2C", "GrpcPort": 5001, "HealthPort": 5002 }
+}
+```
+
+- Sunucu: `HttpProtocols.Http2`, TLS yok.
+- .NET istemcisi: `AppContext.SetSwitch("System.Net.Http.SocketsHttpHandler.Http2UnencryptedSupport", true)`.
+- Unity istemcisi: `YetAnotherHttpHandler { Http2Only = true }`.
+- **Not:** Cleartext'te HTTP/1.1 ve HTTP/2 aynı portta sunulamaz (ALPN TLS
+  gerektirir). Bu yüzden health ayrı porttadır.
+
+### Geliştirme — TLS
+
+```powershell
+dotnet dev-certs https --trust
+dotnet dev-certs https -ep "$env:USERPROFILE\.aspnet\https\backgammon-dev.pfx" -p "<parola>"
+```
+
+`appsettings.Development.json`:
+
+```json
+{
+  "Transport": {
+	"Mode": "Tls",
+	"GrpcPort": 5001,
+	"HealthPort": 5002,
+	"Tls": { "CertificatePath": "C:\\Users\\<siz>\\.aspnet\\https\\backgammon-dev.pfx" }
+  }
+}
+```
+
+Parola `user-secrets` ile verilir (aşağıya bakın).
+
+> Unity'de `YetAnotherHttpHandler` **OS sertifika deposunu kullanmaz**. Geliştirme
+> sertifikası için `RootCertificates` (PEM) verin veya yalnızca dev build'de
+> `SkipCertificateVerification = true` kullanın.
+
+### Canlı — TLS zorunlu
+
+`Production` ortamında `Transport:Mode = H2C` ise uygulama **başlamaz** (fail-fast).
+Sertifika ve TLS/HTTP2 adımları: [`docs/RUNBOOK.md` §2–3](docs/RUNBOOK.md).
+
+---
+
+## Sırlar
+
+**Repoda sır yok.** `.gitignore` şunları hariç tutar: `appsettings.Secrets.json`,
+`appsettings.*.local.json`, `secrets.json`, `*.pfx`, `*.p12`, `*.key`, `*.pem`,
+`*.snk`, `.env*`.
+
+### Geliştirme (user-secrets)
+
+```powershell
+cd src\Backgammon.Server
+dotnet user-secrets init
+dotnet user-secrets set "Authentication:Jwt:SigningKey" "<en az 32 bayt>"
+dotnet user-secrets set "Authentication:DevicePepper" "<rastgele>"
+dotnet user-secrets set "Transport:Tls:CertificatePassword" "<pfx parolası>"
+```
+
+### Canlı (makine ortam değişkeni)
+
+```powershell
+[Environment]::SetEnvironmentVariable('Authentication__Jwt__SigningKey', '<değer>', 'Machine')
+[Environment]::SetEnvironmentVariable('Authentication__DevicePepper', '<değer>', 'Machine')
+[Environment]::SetEnvironmentVariable('Transport__Tls__CertificatePassword', '<değer>', 'Machine')
+```
+
+Şablon: [`appsettings.Secrets.example.json`](appsettings.Secrets.example.json)
+(boş değerler, yalnızca anahtar isimleri).
+
+---
+
+## Gerçek tavla motoru ve bot adaptörü
+
+Aşama 1'de `Backgammon.Rules` içinde **yer tutucu (placeholder)** uygulamalar
+bulunur:
+
+- `PlaceholderGameRules` — gerçek tavla kuralı değil; aralık içi hamleleri kabul
+  eden yer tutucu. Sınıf adında ve XML doc'unda `Placeholder` olarak işaretlidir.
+- `PlaceholderRandomBotBrain` — rastgele geçerli hamle seçen.
+
+Gerçek C# tavla motorunuz ve bot yapay zekânız **sonraki adımda adaptörle**
+bağlanacak. **Çeviri yok, adaptör var:**
+
+```csharp
+// Backgammon.Rules/Adapters/MyEngineGameRules.cs  (Aşama 2+)
+public sealed class MyEngineGameRules : IGameRules
+{
+	private readonly MyBackgammonEngine _engine;   // mevcut motorunuz
+
+	public GameStateDto CreateInitialState(...) => _engine.ToDto(...);
+	public IReadOnlyList<MoveDto> GetLegalMoves(...) => _engine.LegalMoves(...);
+	public TurnValidationResult ValidateTurn(...) => _engine.Validate(...);
+	public GameStateDto ApplyTurn(...) => _engine.Apply(...);
+	public MatchOutcome EvaluateMatch(...) => _engine.Evaluate(...);
+}
+```
+
+Adaptör noktaları:
+
+| Arayüz | Dosya | Amaç |
+| --- | --- | --- |
+| `IGameRules` | `src/Backgammon.Rules/IGameRules.cs` | Kural motoru |
+| `IBotBrain` | `src/Backgammon.Rules/IBotBrain.cs` | Bot yapay zekâsı |
+
+Sunucu yalnızca bu iki arayüzü tanır; DI ile hangi uygulamanın kullanılacağı
+seçilir. Yer tutucudan gerçeğe geçiş **tek satırlık DI kaydı** ile olur.
+
+---
+
+## Dokümanlar
+
+| Belge | İçerik |
+| --- | --- |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Mimari, kural paylaşımı kanıtı, oturum kurtarma, riskler |
+| [`docs/PROTOCOL.md`](docs/PROTOCOL.md) | Hub arayüzleri, DTO'lar, hata kodları, idempotency |
+| [`docs/DECISIONS.md`](docs/DECISIONS.md) | Her önemli karar ve gerekçesi (ADR) |
+| [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | Server 2016 TLS/HTTP2, servis, yedek, sorun giderme, Plan B |
+| [`docs/UNITY_INTEGRATION.md`](docs/UNITY_INTEGRATION.md) | Unity kurulumu, IL2CPP/AOT, Android kontrol listesi |
+| [`docs/PRIVACY.md`](docs/PRIVACY.md) | KVKK veri envanteri ve saklama süreleri |
+
+---
+
+## Testler
+
+| Tür | Kapsam |
+| --- | --- |
+| Birim | Maç durum makinesi, idempotent hamle, eski sürüm, geçersiz hamle |
+| Entegrasyon | İki istemci eşleşme + maç, kopma/geri dönme, hükmen, bot, yeniden başlatma |
+| Konsol | Tüm senaryolar `PASS`/`FAIL` |
+| Yük | 200 eşzamanlı maç (400 bağlantı), rastgele kopmalar |
+
+```powershell
+dotnet test
+dotnet run --project src\Backgammon.TestClient -- --scenario all
+```
+
+---
+
+## Lisans
+
+Tüm hakları saklıdır. (Lisans bilgisi yayın öncesi eklenecek.)

@@ -1,0 +1,20 @@
+<Project>
+  <!--
+	Shared build defaults.
+
+	LangVersion is pinned to 9.0 because Backgammon.Contracts, Backgammon.Rules and
+	Backgammon.Client are compiled for netstandard2.1 and consumed by Unity 2022.3 LTS,
+	whose C# compiler supports C# 9. Do not use C# 10+ syntax (file-scoped namespaces,
+	global usings, required members, ...) in those projects.
+	Server/test projects override LangVersion and ImplicitUsings in their own csproj.
+  -->
+  <PropertyGroup>
+	<LangVersion>9.0</LangVersion>
+	<Nullable>enable</Nullable>
+	<ImplicitUsings>disable</ImplicitUsings>
+	<TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+	<AnalysisLevel>latest</AnalysisLevel>
+	<Deterministic>true</Deterministic>
+	<ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+</Project>

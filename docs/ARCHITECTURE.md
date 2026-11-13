@@ -1,0 +1,562 @@
+# Backgammon Server — Mimari
+
+> Durum: **Aşama 0 (araştırma ve plan)**. Bu belge üretim kodu içermez; Aşama 1'de
+> uygulanacak mimariyi, sınırları ve doğrulanmış varsayımları tanımlar.
+>
+> Dil kuralı: kod, sınıf adları ve commit mesajları İngilizce; belgeler ve kullanıcıya
+> verilen açıklamalar Türkçe.
+
+## 1. Amaç ve kapsam
+
+İki kişilik, **otoriter (server-authoritative)** online tavla maçları için sunucu altyapısı:
+
+- ASP.NET Core + MagicOnion (gRPC / HTTP/2 / MessagePack)
+- Eşleşme bulunamazsa sunucu tarafında bot rakip
+- İleride seyirci modu, serbest metin chat, mesaj bırakma, arkadaş listesi, sıralama
+- Ağ katmanı oyundan bağımsız; Unity/C# mobil oyuna sonradan DLL/UPM olarak eklenecek
+
+Bu aşamada **Unity projesine ve mevcut tavla oyununa dokunulmaz**. Aynı derlenmiş
+`Backgammon.Rules` kütüphanesi hem sunucuda hem (ileride) Unity'de çalışacaktır.
+
+## 2. Değişmez ilkeler
+
+1. **Kural kodu tek kopya, saf C#.** Hamle doğrulama ve maç ilerletme yalnızca
+   `Backgammon.Rules` içinde yaşar. TypeScript'e veya başka bir dile çevrilmez,
+   yeniden yazılmaz, ikinci bir kopya tutulmaz.
+2. **Tek yönlü bağımlılık.** `Server → Rules → Contracts`. `Rules` sunucuya, Unity'ye,
+   veritabanına veya ağa bağımlı değildir.
+3. **Otorite sunucuda.** Zarı yalnızca sunucu atar (`RandomNumberGenerator`). İstemci
+   yalnızca *niyet* gönderir; sunucu doğrular ve uygular.
+4. **İstemciye güvenilmez.** Her mesaj boyut, hız, kimlik, yetki ve sürüm açısından
+   sunucuda doğrulanır.
+5. **Sırlar repoda yok.** `user-secrets` / ortam değişkeni; `.gitignore`; örnek şablon.
+6. **Docker yok.** Windows + PowerShell. Canlı: Windows Server 2016, Kestrel Windows
+   Service olarak (IIS değil).
+7. **TLS canlıda zorunlu.** Android düz HTTP/2'ye (cleartext) izin vermez. Geliştirmede
+   h2c yapılandırmayla açılabilir.
+
+## 3. Çözüm yapısı
+
+```
+BackgammonServer/
+├─ global.json                     # SDK 10.0.403 pin
+├─ Directory.Build.props           # LangVersion 9.0 (netstandard2.1 / Unity uyumu)
+├─ Directory.Packages.props        # Merkezi paket sürümleri
+├─ appsettings.Secrets.example.json
+├─ docs/
+│  ├─ ARCHITECTURE.md
+│  ├─ PROTOCOL.md
+│  ├─ DECISIONS.md
+│  ├─ RUNBOOK.md
+│  ├─ UNITY_INTEGRATION.md
+│  └─ PRIVACY.md
+├─ scripts/                        # install/uninstall service, backup, TLS checks
+├─ src/
+│  ├─ Backgammon.Contracts/        # netstandard2.1 — DTO, hub arayüzleri, hata kodları
+│  ├─ Backgammon.Rules/            # netstandard2.1 — IGameRules, IBotBrain, placeholder
+│  ├─ Backgammon.Server/           # net10.0 — ASP.NET Core + MagicOnion
+│  ├─ Backgammon.Client/           # netstandard2.1 — UI'dan bağımsız istemci
+│  └─ Backgammon.TestClient/       # net10.0 — konsol senaryo çalıştırıcı
+└─ tests/
+   └─ Backgammon.Tests/            # net10.0 — xUnit birim + entegrasyon
+```
+
+### 3.1 Bağımlılık diyagramı
+
+```mermaid
+flowchart LR
+	Contracts[Backgammon.Contracts<br/>netstandard2.1]
+	Rules[Backgammon.Rules<br/>netstandard2.1]
+	Client[Backgammon.Client<br/>netstandard2.1]
+	Server[Backgammon.Server<br/>net10.0]
+	TestClient[Backgammon.TestClient<br/>net10.0]
+	Tests[Backgammon.Tests<br/>net10.0]
+	Unity[Unity 2022.3+<br/>Android / IL2CPP]
+
+	Rules --> Contracts
+	Client --> Contracts
+	Client --> Rules
+	Server --> Contracts
+	Server --> Rules
+	Server --> Client
+	TestClient --> Client
+	TestClient --> Contracts
+	Tests --> Server
+	Tests --> Client
+	Tests --> Rules
+	Unity -. aynı DLL/UPM .-> Contracts
+	Unity -. aynı DLL/UPM .-> Rules
+	Unity -. aynı DLL/UPM .-> Client
+```
+
+Kurallar:
+
+- `Contracts` hiçbir oyun mantığı içermez; yalnızca tel formatı ve arayüzler.
+- `Rules` yalnızca `Contracts`'a bağımlıdır. `UnityEngine`, ASP.NET Core, EF Core,
+  `System.Net`, dosya sistemi, saat, rastgelelik veya statik global durum **yoktur**.
+- `Server`, `Rules`'u **proje referansı** ile kullanır; NuGet paketi veya kopya yoktur.
+- `Client`, `Rules`'u referans alır; böylece istemci de aynı geçerlilik hesabını yapar.
+  Sunucu yine de her hamleyi bağımsız doğrular (istemci hesabına güvenilmez).
+- `TestClient` ve `Tests` yalnızca test/otomasyon içindir; canlıya çıkmaz.
+
+## 4. Kural kodunun tek kopya paylaşımı (zorunlu doğrulama)
+
+### 4.1 Sunucu `Rules`'u proje referansıyla kullanır
+
+`src/Backgammon.Server/Backgammon.Server.csproj` içinde:
+
+```xml
+<ItemGroup>
+  <ProjectReference Include="..\Backgammon.Rules\Backgammon.Rules.csproj" />
+  <ProjectReference Include="..\Backgammon.Contracts\Backgammon.Contracts.csproj" />
+</ItemGroup>
+```
+
+`Backgammon.Rules.csproj` içinde **hiçbir** `PackageReference` yoktur; yalnızca
+`Backgammon.Contracts` proje referansı vardır. Böylece:
+
+- Sunucu, kural kodunun derlenmiş tek bir kopyasını kullanır.
+- Kural kodu hiçbir dile çevrilmez; sunucuda çalışan kod ile Unity'de çalışacak kod
+  aynı kaynak dosyalardan üretilir.
+- `Rules` içinde `#if UNITY_*`, `#if NET*` gibi platform koşulları **bulunmaz**.
+
+### 4.2 Unity profiliyle uyum
+
+| Öğe | Değer | Gerekçe |
+| --- | --- | --- |
+| `TargetFramework` | `netstandard2.1` | Unity 2022.3 LTS'in desteklediği profil; MagicOnion.Client de netstandard2.1 hedefliyor |
+| `LangVersion` | `9.0` | Unity 2022.3 C# 9 derleyicisi; C# 10+ sözdizimi (file-scoped namespace, global using, required) kullanılmaz |
+| `ImplicitUsings` | `disable` | C# 10 özelliği; Unity derleyicisinde yok |
+| Paket bağımlılığı | yok | `Rules` saf BCL kullanır (`System`, `System.Collections.Generic`, `System.Threading`, `System.Threading.Tasks`) |
+| `UnityEngine` | yok | Kural kodu oyun motorundan bağımsız |
+| Determinizm | var | Girdi aynıysa çıktı aynı; saat/rastgelelik/dosya/global durum yok |
+| Statik global durum | yok | Tüm durum parametre olarak geçer; eşzamanlı maçlar birbirini etkilemez |
+
+### 4.3 Doğrulama kanıtı
+
+Aşama 0'da `%TEMP%\bg-verify` altında kurulan 3 projeli deneme, bu kombinasyonun
+derlendiğini ve çalıştığını kanıtladı:
+
+- `Contracts` (`netstandard2.1`) + `MagicOnion.Abstractions 7.11.0` + `MessagePack 3.1.12`
+  → **0 uyarı, 0 hata**.
+- `Server` (`net10.0`) `Contracts`'ı proje referansıyla kullandı; MagicOnion gRPC çağrısı
+  TLS üzerinden HTTP/2 ile başarılı oldu.
+- `Client` (`net10.0`) aynı `Contracts` assembly'sini kullandı.
+
+Aşama 1'de aynı doğrulama gerçek çözümde tekrarlanacak:
+
+```powershell
+dotnet build Backgammon.sln -warnaserror
+dotnet list src\Backgammon.Rules\Backgammon.Rules.csproj package
+# Beklenen: "no packages found" (yalnızca Contracts proje referansı)
+```
+
+Ek olarak `Rules` için bir mimari test yazılacak: assembly'nin referansları arasında
+`UnityEngine*`, `Microsoft.AspNetCore*`, `Microsoft.EntityFrameworkCore*`,
+`System.Net.Http*` **bulunmadığını** doğrular.
+
+## 5. Çalışma zamanı mimarisi
+
+```mermaid
+flowchart TB
+	subgraph ClientSide["İstemci (Unity / .NET)"]
+		Game[Oyun kodu]
+		OnlineGame[IOnlineGame]
+		BgClient[Backgammon.Client]
+		RulesC[Backgammon.Rules]
+		Channel[GrpcChannel + YetAnotherHttpHandler]
+		Game --> OnlineGame --> BgClient
+		BgClient --> RulesC
+		BgClient --> Channel
+	end
+
+	subgraph ServerSide["Backgammon.Server (Kestrel, Windows Service)"]
+		Kestrel[Kestrel<br/>HTTP/2 + TLS]
+		Auth[AuthService<br/>Unary]
+		Hub[BackgammonHub<br/>StreamingHub]
+		MM[MatchmakingService<br/>IHostedService]
+		Registry[MatchSessionRegistry]
+		Actor[MatchSession Actor<br/>Channel&lt;MatchMessage&gt;]
+		Timers[MatchTimerService<br/>Task.Delay + CT]
+		Bot[BotTurnScheduler<br/>IBotBrain]
+		Groups[IMulticastGroupProvider<br/>maç grupları]
+		Db[(EF Core<br/>SQLite / PostgreSQL)]
+		Kestrel --> Auth
+		Kestrel --> Hub
+		Hub --> MM
+		Hub --> Registry
+		MM --> Registry
+		Registry --> Actor
+		Actor --> Timers
+		Actor --> Bot
+		Actor --> Groups
+		Actor --> Db
+		Groups -. push .-> Hub
+	end
+
+	Channel <== "gRPC / HTTP/2 / MessagePack" ==> Kestrel
+```
+
+### 5.1 Barındırma
+
+- **Kestrel**, **Windows Service** olarak (`AddWindowsService`). IIS kullanılmaz.
+- İki Kestrel endpoint'i:
+  - **gRPC endpoint**: `HttpProtocols.Http2`, canlıda TLS zorunlu.
+  - **Health endpoint**: `HttpProtocols.Http1`, yalnızca localhost veya iç ağ; `/health/live`,
+	`/health/ready`. HTTP/2-only portunda HTTP/1.1 health check çalışmaz.
+- Geliştirmede h2c (`Tls:Enabled=false`) serbest; canlıda `Tls:Enabled=true` zorunlu.
+- TLS sertifikası: Windows sertifika deposu (tercih) veya PFX yolu; parola sır olarak.
+- Zarif kapanış: yeni eşleşme kabulü durur, aktif maçlar kaydedilir, zamanlayıcılar iptal
+  edilir, bağlantılar kapatılır.
+
+### 5.2 Neden Kestrel + Windows Service?
+
+- IIS/HTTP.sys, gRPC ve HTTP/2 için ek yapılandırma ve TLS bağlama gerektirir; ayrıca
+  Windows Server 2016'da HTTP/2 over TLS için HTTP.sys ayarları ayrı bir risk yüzeyidir.
+- Kestrel, .NET 10 ile birlikte gelir; HTTP/2 + TLS + ALPN desteği yerleşiktir.
+- Windows Service, sunucu açılışında otomatik başlar; `sc.exe failure` ile çökme sonrası
+  otomatik yeniden başlatma yapılandırılır.
+
+## 6. Kimlik ve oturum
+
+### 6.1 Misafir girişi
+
+- İstemci, cihazda üretilmiş opak bir `deviceId` (GUID) saklar.
+- Sunucu `HMAC-SHA256(devicePepper, deviceId)` hesaplar ve `PlayerEntity.DeviceHash`
+  üzerinden hesabı bulur; yoksa yeni misafir hesabı oluşturur.
+- `devicePepper` yalnızca sır olarak tutulur; repoda yoktur.
+- Misafir hesabı cihaza bağlıdır. Cihaz verisi silinirse hesap kurtarılamaz; bu davranış
+  belgelenir. Google Play Games bağlama noktası arayüz olarak bırakılır, Aşama 1'de
+  uygulanmaz.
+
+### 6.2 JWT ve yenileme
+
+- **Access token**: HS256 JWT, 15 dk, `sub` (playerId), `name`, `jti`, `ver` (protokol
+  sürümü). Cihaz kimliği veya başka PII token'a konmaz.
+- **Refresh token**: 256-bit rastgele, yalnızca SHA-256 özeti DB'de, 30 gün, her
+  yenilemede rotasyon. Aynı token ikinci kez kullanılırsa token ailesi iptal edilir
+  (hırsızlık tespiti).
+- Hub bağlantısında `Authorization: Bearer <access token>` doğrulanır (`[Authorize]`).
+- `ver` claim'i `ProtocolVersion.Current` ile uyuşmazsa bağlantı `ProtocolVersionMismatch`
+  ile reddedilir.
+
+### 6.3 Görünen ad
+
+- 3–20 karakter, `\p{L}\p{N}` + boşluk + `_` + `-`; baş/son boşluk yok; kontrol
+  karakteri yok; Unicode normalizasyonu (FormKC) uygulanır.
+- Küfür/uygunsuz içerik filtresi Aşama 2'de arayüz olarak eklenecek; Aşama 1'de temel
+  karakter/length doğrulaması yeterli.
+
+### 6.4 Hesap silme
+
+- `IAuthService.DeleteAccountAsync` (kimlik doğrulamalı, onay alanı zorunlu).
+- PII hemen anonimleştirilir; token'lar iptal edilir; devam eden maçlar iptal edilir.
+- Denetim için maç/zar/hamle kayıtları anonim oyuncu kimliğiyle saklanır; saklama
+  süresi `docs/PRIVACY.md`'de tanımlanır.
+
+### 6.5 Aynı hesabın ikinci cihazdan bağlanması
+
+- `ConnectionRegistry` `playerId → connectionId` tutar.
+- Yeni bağlantı geldiğinde eski bağlantıya `SessionReplaced` hatası gönderilir ve
+  bağlantı kapatılır.
+- Eski istemci otomatik yeniden bağlanmayı **durdurur** (sonsuz "kick" döngüsünü önler).
+- Maç oturumu bağlantıya değil oyuncu kimliğine bağlı olduğu için maç kaybolmaz; yeni
+  bağlantı `HelloAsync` → `JoinMatchAsync` → snapshot ile devam eder.
+
+## 7. Eşleşme (matchmaking)
+
+- `MatchmakingService` bir `IHostedService`'tir; `Channel<MatchmakingRequest>` ile
+  komut alır, periyodik olarak (varsayılan 500 ms) kuyruğu tarar.
+- Kuyruk kaydı: `playerId`, `rating`, `enqueuedAt`, `connectionId`, `protocolVersion`.
+- Aralık genişlemesi: `range = BaseRange + floor(elapsed / StepSeconds) * RangeStep`,
+  `MaxRange` ile sınırlı. Varsayılan: 100 → 200 → 400 → 800, adım 5 sn, max 800.
+- Eşleşme seçimi: aralık içindeki en yakın rating; eşitlikte en uzun bekleyen.
+- **Bot'a düşme**: bekleme `BotFallbackSeconds` (varsayılan 10 sn) aşılırsa bot rakip.
+  Bot, `PlayerEntity.IsBot=true` olan sunucu tarafı bir oyuncudur; insan oyuncuyla aynı
+  maç oturumu akışını kullanır. DTO'da `IsBot=true` şeffaf şekilde işaretlenir.
+- Bot maçları **derecelendirmesiz** (rating delta 0) olacak şekilde tasarlandı; bot
+  çiftliği ile puan kazanımı engellenir. (Onay bekleyen karar — `DECISIONS.md`.)
+- Kuyruk yalnızca bellekte tutulur; sunucu yeniden başlarsa kuyruk kaybolur, istemci
+  yeniden kuyruğa girer. Bu davranış belgelenir.
+- Aynı oyuncu ikinci kez kuyruğa girerse `AlreadyEnqueued`; aktif maçı varsa
+  `AlreadyInMatch` döner.
+
+## 8. Maç oturumu (otoriter aktör)
+
+### 8.1 Aktör modeli
+
+Her maç için **tek bir `MatchSession`** ve **tek bir `Channel<MatchMessage>`** vardır.
+Kanalın tek okuyucusu maç döngüsüdür; yazarlar çoktur (hub metotları, zamanlayıcılar,
+bot zamanlayıcısı, eşleşme servisi, kapanış). Böylece maç durumu için yarış koşulu
+oluşmaz.
+
+```csharp
+// Şekil (Aşama 1'de uygulanacak)
+var channel = Channel.CreateUnbounded<MatchMessage>(new UnboundedChannelOptions
+{
+	SingleReader = true,
+	SingleWriter = false,
+	AllowSynchronousContinuations = false,
+});
+
+await foreach (var message in channel.Reader.ReadAllAsync(stoppingToken))
+{
+	switch (message)
+	{
+		case SubmitTurnMessage m: await HandleSubmitTurnAsync(m); break;
+		case TurnTimeoutMessage m: await HandleTurnTimeoutAsync(m); break;
+		case DisconnectTimeoutMessage m: await HandleDisconnectTimeoutAsync(m); break;
+		case BotTurnMessage m: await HandleBotTurnAsync(m); break;
+		case ShutdownMessage m: await HandleShutdownAsync(m); break;
+	}
+}
+```
+
+Kanal sınırsızdır; kötüye kullanımı hub tarafındaki hız sınırı, mesaj boyutu sınırı ve
+tek eşzamanlı istek kuralı engeller. Kanalın dolması maç işleme hattını bloke etmez.
+
+### 8.2 Durum ve sürümleme
+
+- `StateVersion` her başarılı durum değişiminde artar (turn uygulama, timeout, kopma,
+  hükmen, maç sonu).
+- İstemci her hamlede `ClientSeq` (oyuncu başına monoton artan) ve
+  `ExpectedStateVersion` gönderir.
+- **İdempotency**: aynı `ClientSeq` tekrar gelirse işlem tekrarlanmaz; son 16 sonuç
+  halka tamponundan önceki yanıt döner.
+- `ClientSeq <= LastProcessedClientSeq` ve önbellekte yoksa `TurnAlreadySubmitted`
+  + güncel snapshot döner.
+- `ExpectedStateVersion != StateVersion` ise `StaleStateVersion` + tam snapshot döner;
+  istemci snapshot ile senkronlanır.
+- Süre ölçümü **sunucu saatiyle** yapılır; istemci saatine güvenilmez. Heartbeat
+  `ServerTime` (UTC) ile istemci saat farkını hesaplar, yalnızca UI için kullanır.
+
+### 8.3 Zar
+
+- Yalnızca sunucu atar: `System.Security.Cryptography.RandomNumberGenerator.GetInt32(1, 7)`.
+- Zar, tur başında bir kez atılır ve `DiceRollEntity` olarak kaydedilir (denetim).
+- Çift zarda 4 alt hamle hakkı; `DiceDto.Values` 4 elemanlı olur.
+- Zar tekrarı yoktur; istemci zar gönderemez.
+
+### 8.4 Hamle doğrulama
+
+- `IGameRules.ValidateTurn(state, dice, player, moves)` ile doğrulanır.
+- Geçersiz hamle `InvalidMove` + snapshot ile reddedilir; durum değişmez.
+- Hamle uygulandıktan sonra `IGameRules.IsMatchOver` ve `GetScore` ile maç sonu kontrolü.
+- Maç sonunda rating güncellenir, `MatchEntity` ve `RatingHistoryEntity` yazılır.
+
+### 8.5 Zamanlayıcılar
+
+- Tur süresi: `TurnTimeSeconds` (varsayılan 30 sn) + `ReserveTimeSeconds` (varsayılan 300 sn).
+- Süre aşımı davranışı yapılandırılabilir:
+  - `AutoPlayRandomLegalTurn` (varsayılan): süre aşımında sunucu, geçerli hamlelerden
+	rastgele birini oynar; tur karşı tarafa geçer.
+  - `Forfeit`: süre aşımında hükmen yenilgi.
+- Kopma toleransı: `DisconnectGraceSeconds` (varsayılan 60 sn). Süre içinde dönen oyuncu
+  snapshot ile devam eder; dönmezse `DisconnectForfeit`.
+- Tüm zamanlayıcılar `Task.Delay` + `CancellationToken` kullanır; **thread uyutma yok**.
+  Süre dolduğunda kanala mesaj yazılır; maç döngüsü işler.
+- Maç bittiğinde, hükmen olduğunda veya oyuncu ayrıldığında ilgili zamanlayıcılar iptal
+  edilir.
+
+### 8.6 Bot zamanlama kuralı (1.3 ile kesişim)
+
+- Botun yapay gecikmesi ve hamle hesaplaması **maç işleme kanalını asla bloke etmez**.
+- Bot sırası geldiğinde `BotTurnScheduler` bağımsız bir `Task.Delay(botDelay, ct)` başlatır.
+- Gecikme bitince `IBotBrain.ChooseTurnAsync` **thread pool** üzerinde hesaplanır.
+- Sonuç, normal bir istemci hamlesi gibi `ClientSeq` ve `ExpectedStateVersion` ile kanala
+  **mesaj olarak geri gönderilir**.
+- Kanal bunu insan hamlesiyle aynı doğrulamadan geçirir. Bu arada durum değişmişse
+  (süre aşımı, maç bitti, vazgeçme) bot mesajı reddedilir/atılır ve zamanlayıcılar iptal
+  edilir.
+- Bot hesabı uzun sürse bile diğer maçlar ve aynı maçın süre/kopma olayları işlenmeye
+  devam eder.
+- Test: yavaş bot + eşzamanlı kopma/süre aşımı senaryosu (Aşama 1 kabul kriteri).
+
+## 9. Bağlantı kopması ve oturum kurtarma
+
+### 9.1 MagicOnion'ın yerleşik desteği: YOK
+
+Resmî doküman ve kaynak koddan doğrulandı:
+
+> "1 Hub instance is created on the server for each client connection. The Hub instance
+> is destroyed when the client is disconnected. **Once the Hub is destroyed, it cannot be
+> resumed.** After disconnection is detected, you need to establish a connection again."
+>
+> "The state of the user when reconnecting must be managed by the application. For
+> example, you need to implement processes such as restoring or continuing user
+> information when reconnecting using the user ID."
+
+Ayrıca grup üyeliği bağlantıya bağlıdır; bağlantı koptuğunda istemci gruptan otomatik
+çıkarılır. Bu nedenle **oturum kurtarma uygulama katmanında** uygulanır.
+
+### 9.2 Uygulama düzeyinde kurtarma tasarımı
+
+```mermaid
+sequenceDiagram
+	participant C as Backgammon.Client
+	participant H as BackgammonHub
+	participant S as MatchSession
+	participant G as Match Group
+
+	Note over C,H: Bağlantı koptu (Wi-Fi/4G geçişi)
+	H->>S: Disconnect(playerId)
+	S->>S: Grace timer başlat (60 sn)
+	S->>G: OnOpponentConnectionChanged(Disconnected)
+	C->>C: Üstel backoff + jitter ile yeniden bağlan
+	C->>H: Yeni bağlantı + JWT
+	C->>H: HelloAsync(protocolVersion)
+	H-->>C: ActiveMatchId + ServerConfig
+	C->>H: JoinMatchAsync(matchId)
+	H->>G: Add(playerId, Client)
+	H->>S: Reconnect(playerId)
+	S->>S: Grace timer iptal
+	H-->>C: Tam snapshot (StateVersion)
+	S->>G: OnOpponentConnectionChanged(Reconnected)
+	C->>H: SubmitTurnAsync(ClientSeq, ExpectedStateVersion, moves)
+```
+
+Adımlar:
+
+1. İstemci bağlantıyı kaybeder; `WaitForDisconnectAsync` ile nedenini öğrenir.
+2. `ReconnectPolicy` üstel geri çekilme + jitter uygular (ör. 0.5s, 1s, 2s, 4s, ... max 30s).
+3. Kullanıcı oyundan ayrıldıysa (`LeaveAsync` / uygulama kapanışı) yeniden bağlanma durur.
+4. Yeniden bağlanınca access token gerekirse refresh edilir; hub'a JWT ile bağlanılır.
+5. `HelloAsync` ile sunucu saati, oyuncu profili ve **aktif maç kimliği** alınır.
+6. `JoinMatchAsync(matchId)` ile maç grubuna yeniden katılınır.
+7. `RequestSnapshotAsync` (veya `JoinMatchAsync` yanıtı) ile **tam snapshot** alınır.
+8. `StateVersion` ve `ClientSeq` ile senkron devam eder; eski sürüm reddedilirse snapshot
+   ile yeniden senkronlanır.
+
+Sunucu tarafı:
+
+- Maç durumu `MatchSession`'da, **bağlantıdan bağımsız** tutulur; anahtar `playerId`.
+- Hub örneği ve grup üyeliği kopmada yok sayılır; `OnDisconnected` yalnızca maç
+  oturumuna "oyuncu koptu" mesajı yazar.
+- Maç grubu, MagicOnion'ın **application-managed group** (`IMulticastGroupProvider`)
+  özelliğiyle maç oturumu katmanında tutulur; böylece hub örneği olmadan da yayın
+  yapılabilir. Grup, maç bitene kadar yaşar; boş kalması grubu silmez.
+- Yeniden bağlanan istemci aynı `playerId` anahtarıyla gruba eklenir; eski kayıt varsa
+  önce `Remove` sonra `Add` yapılır (Multicaster `Add` davranışına güvenilmez).
+
+### 9.3 Sınırlar
+
+- Hub örneğinde tutulan hiçbir durum maç için kritik değildir.
+- Grup üyeliği kaybolabilir; istemci her yeniden bağlanmada yeniden katılır.
+- Sunucu, istemcinin koptuğunu hemen fark etmeyebilir; heartbeat (MagicOnion v7+)
+  ile tespit hızlandırılır. Yine de maç oturumu kendi tolerans süresini sunucu saatiyle
+  yönetir.
+
+## 10. Kalıcılık
+
+- EF Core 10 + SQLite (varsayılan), PostgreSQL'e geçiş için `Persistence:Provider`
+  anahtarı ve `Npgsql.EntityFrameworkCore.PostgreSQL` paketi.
+- `IDbContextFactory<BackgammonDbContext>` ile kısa ömürlü context'ler; maç aktörü
+  dışında eşzamanlı yazma yok.
+- SQLite: WAL modu, `busy_timeout`, tek yazar kuralı; maç başına yazmalar aktör
+  tarafından sıralanır.
+- Tablolar: `Players`, `RefreshTokens`, `Matches`, `DiceRolls`, `Moves`,
+  `MatchEvents`, `RatingHistory`, `QuickChatLogs`.
+- Her tur sonunda maç durumu (`StateJson`, `StateVersion`) kaydedilir; zar ve hamleler
+  ayrı satırlarda denetim için tutulur.
+- **Yeniden başlatma davranışı**: varsayılan `Matches:RestartBehavior=Resume` —
+  son commit edilmiş turdan devam; durum bozuksa `AbortWithRatingPreserved`.
+  Alternatif `AbortWithRatingPreserved` yapılandırmayla seçilebilir. Her iki davranış
+  belgelenir ve test edilir. (Onay bekleyen karar — `DECISIONS.md`.)
+- Migration'lar: Development'ta otomatik; Production'da `--migrate` bayrağı veya
+  ayrı script ile (otomatik migration canlıda önerilmez).
+
+## 11. Gerçek zamanlı gruplar ve seyirci hazırlığı
+
+- Maç başına bir **application-managed group**: `match:{matchId}`.
+- Grup anahtarı `playerId`; oyuncu istemcileri `Client` (receiver) olarak eklenir.
+- Oyuncu mesajlarından ayrı bir **olay yayını** arayüzü:
+  `ISpectatorBroadcaster` (sunucu içi) ve `ISpectatorReceiver` (Contracts).
+- Yayın gecikmesi: `Spectator:BroadcastDelayMs` (varsayılan 0; seyirci modunda
+  örneğin 5000 ms). Gecikmeli yayın, maç aktöründen bağımsız bir kuyruk ile yapılır;
+  oyuncu mesajlarını geciktirmez.
+- Aşama 1'de seyirci **katılımı uygulanmaz**; yalnızca arayüz ve grup altyapısı hazır
+  bırakılır. Aşama 2'de `ISpectatorHub` ve yetki kontrolü eklenir.
+
+## 12. Hazır kısa mesaj / emoji
+
+- Serbest metin yok; yalnızca önceden tanımlı `QuickChatId` (int) değerleri.
+- Sunucu, kimliğin izinli listede olduğunu doğrular; metin sunucuda eşlenir.
+- Hız sınırı: oyuncu başına `QuickChatMinIntervalMs` (varsayılan 2000 ms) ve maç başına
+  dakikalık üst sınır.
+- Yalnızca maç içi; maç dışı çağrı `Forbidden`.
+- `QuickChatLogs` tablosuna yazılır (kötüye kullanım/rapor için), saklama süresi
+  `docs/PRIVACY.md`'de.
+
+## 13. Güvenlik ve dayanıklılık
+
+| Konu | Tasarım |
+| --- | --- |
+| Girdi doğrulama | Tüm DTO alanları sunucuda aralık/format/uzunluk kontrolünden geçer |
+| Mesaj boyutu | gRPC `MaxReceiveMessageSize` 64 KB, `MaxSendMessageSize` 256 KB |
+| Hız sınırı | `System.Threading.RateLimiting` ile oyuncu/bağlantı başına token bucket |
+| Bağlantı başına istek | Eşzamanlı işlenen hub isteği sınırı (ör. 4) |
+| Yetki | Her hub metodunda `playerId` o maçın katılımcısı mı kontrolü |
+| Hata sızıntısı | İstemciye kod + mesaj; stack trace yok (`IsReturnExceptionStackTraceInErrorDetail=false`) |
+| İkinci cihaz | Eski bağlantı düşürülür; istemci otomatik yeniden bağlanmayı durdurur |
+| Sırlar | `user-secrets` / ortam değişkeni; repoda yok; `.gitignore` + örnek şablon |
+| PII | En az veri; cihaz kimliği hash'lenir; token'da PII yok; `docs/PRIVACY.md` |
+| Denetim | Zar ve hamle kayıtları; maç olayları; korelasyon kimliği ile log |
+| TLS | Canlıda zorunlu; TLS 1.2+; HTTP/2 uyumlu cipher sırası |
+
+## 14. Gözlemlenebilirlik ve işletim
+
+- **Log**: Serilog, günlük dönen dosya (14 gün, 100 MB, paylaşımlı), Development'ta
+  console. Yapılandırılmış alanlar: `MatchId`, `PlayerId`, `ConnectionId`,
+  `StateVersion`, `ClientSeq`, `CorrelationId`. PII/token loglanmaz.
+- **Health**: `/health/live` (süreç), `/health/ready` (DB + matchmaking + match registry).
+- **Metrikler**: bağlantı sayısı, kuyruk uzunluğu, aktif maç sayısı, tur süresi,
+  bot gecikmesi, hata kodları. (Aşama 1'de `System.Diagnostics.Metrics` ile.)
+- **Zarif kapanış**: `HostOptions.ShutdownTimeout=30s`; aktif maçlar kaydedilir.
+- **Çökme sonrası**: `sc.exe failure` ile 5s/10s/30s aralıklarla yeniden başlatma.
+- **Yedekleme**: `scripts/backup.ps1` → `Backgammon.Server.exe --backup <path>` →
+  `VACUUM INTO`; WAL checkpoint. Geri yükleme adımları `RUNBOOK.md`'de.
+
+## 15. Aşama 2 genişleme noktaları
+
+Aşama 1 mimarisi aşağıdakileri kırmadan karşılar:
+
+- **Serbest metin chat**: `IChatHub` + `ChatMessageEntity` + küfür filtresi arayüzü
+  (`IContentFilter`). Maç grubundan ayrı oda grupları.
+- **Mesaj bırakma**: `OfflineMessageEntity`; oyuncu çevrimdışıyken kuyruğa alınır,
+  `HelloAsync` sonrası teslim edilir.
+- **Arkadaş listesi**: `FriendshipEntity`; ayrı `IFriendsService`.
+- **Seyirci modu**: `ISpectatorHub` + gecikmeli yayın kuyruğu; maç grubuna read-only
+  üyelik.
+- **Sıralama/lig**: `RatingHistory` + `LeaderboardService`; SQLite/PostgreSQL indeksleri.
+- **Raporlama/engelleme**: `ReportEntity`, `BlockedPlayerEntity`; Google Play kullanıcı
+  içeriği politikası için gerekli uç noktalar.
+
+## 16. Riskler ve açık sorular
+
+| # | Risk / soru | Etki | Öneri |
+| --- | --- | --- | --- |
+| R1 | Windows Server 2016 genişletilmiş destek **13.01.2027**'de bitiyor | Canlı güvenlik yaması yok | 2027 öncesi Server 2022/2025 veya Linux'a geçiş planı; ESU bütçesi |
+| R2 | Server 2016'da TLS 1.3 yok | Gelecekte cipher uyumu | TLS 1.2 + ECDHE/AES-GCM yeterli; TLS 1.3'e geçiş OS yükseltmesiyle |
+| R3 | Bu makine Server 2016 değil ve yönetici değil | Makine düzeyi TLS adımları uygulanamadı | `RUNBOOK.md`'de adımlar + gerçek Server 2016'da doğrulama görevi |
+| R4 | MagicOnion'da yerleşik oturum kurtarma yok | Yeniden bağlanma uygulama katmanında | Tasarım uygulandı; test edilecek |
+| R5 | Bot maçlarının rating'e etkisi | Puan çiftliği | Varsayılan: derecelendirmesiz; onay bekliyor |
+| R6 | Yeniden başlatmada maç devamı | Karmaşıklık | Varsayılan `Resume`; `AbortWithRatingPreserved` alternatifi; onay bekliyor |
+| R7 | SQLite eşzamanlı yazma | 200+ maç yükü | WAL + maç başına sıralı yazma; PostgreSQL'e geçiş yolu hazır |
+| R8 | Android cleartext yasağı | Geliştirme zorluğu | Geliştirmede TLS + dev cert veya geçici `network_security_config`; canlıda TLS |
+| R9 | Unity 2022.3 C# 9 sınırı | Paylaşılan kodda C# 10+ kullanılamaz | `LangVersion=9.0`; mimari test |
+| R10 | `Enable-TlsCipherSuite` yeniden başlatma gereksinimi dokümanlarda çelişkili | Bakım penceresi | Yeniden başlatma önerilir; `RUNBOOK.md`'de not |
+
+## 17. Kaynaklar
+
+- .NET 10 supported OS: <https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md>
+- .NET support policy: <https://dotnet.microsoft.com/platform/support/policy/dotnet-core>
+- Windows Server 2016 lifecycle: <https://learn.microsoft.com/lifecycle/products/windows-server-2016>
+- Kestrel HTTP/2: <https://learn.microsoft.com/aspnet/core/fundamentals/servers/kestrel/http2>
+- Windows TLS registry settings: <https://learn.microsoft.com/windows-server/security/tls/tls-registry-settings>
+- Windows 10/Server 2016 cipher suites: <https://learn.microsoft.com/windows/win32/secauthn/tls-cipher-suites-in-windows-10-v1607>
+- MagicOnion StreamingHub fundamentals: <https://cysharp.github.io/MagicOnion/streaminghub/fundamentals>
+- MagicOnion Unity: <https://cysharp.github.io/MagicOnion/installation/unity>
+- MagicOnion source generator: <https://cysharp.github.io/MagicOnion/source-generator/client>
+- MagicOnion heartbeat: <https://cysharp.github.io/MagicOnion/streaminghub/heartbeat>
+- MagicOnion application-managed group: <https://cysharp.github.io/MagicOnion/streaminghub/group-application-managed>
+- YetAnotherHttpHandler: <https://github.com/Cysharp/YetAnotherHttpHandler>
