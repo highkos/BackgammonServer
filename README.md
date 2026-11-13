@@ -95,6 +95,20 @@ Tests ──► hepsi
 Tüm sürümler `Directory.Packages.props` içinde sabittir. Gerekçeler:
 [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
+### Doğrulama durumu (Aşama 0)
+
+| Doğrulama | Durum |
+| --- | --- |
+| .NET 10 runtime'ın Windows Server 2016'da çalışması | ✅ Gerçek makinede doğrulandı (10.0.0 runtime) |
+| HTTP/2 over TLS + ALPN `h2` + TLS 1.2 | ✅ Gerçek Server 2016'da doğrulandı |
+| Gerçek MagicOnion gRPC çağrısı (TLS üzerinden) | ✅ Loopback + internet üzerinden PASS |
+| Cleartext HTTP/2 (h2c, geliştirme modu) | ✅ Doğrulandı |
+| TLS 1.0/1.1 kapatma | ⛔ Uygulanmadı — yeniden başlatma + canlı sunucu onayı gerekli |
+| Gerçek CA sertifikası | ⛔ Yok — makinede yalnızca self-signed sertifika var |
+
+Ayrıntılı kanıt: [`docs/RUNBOOK.md`](docs/RUNBOOK.md) §2.6–2.8,
+[`docs/DECISIONS.md`](docs/DECISIONS.md) ADR-011 ve ADR-017.
+
 ---
 
 ## Hızlı başlangıç

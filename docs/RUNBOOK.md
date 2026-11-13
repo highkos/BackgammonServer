@@ -220,51 +220,180 @@ Beklenen çıktı satırları:
 **c) Gerçek gRPC çağrısı:** `Backgammon.TestClient` ile
 `dotnet run --project src/Backgammon.TestClient -- --scenario smoke`.
 
-### 2.6 Bu makinede yapılan doğrulama (kanıt)
+### 2.6 Gerçek Windows Server 2016 üzerinde yapılan doğrulama (kanıt)
 
-Geliştirme makinesi: **Windows 10 Pro 19045** (Server 2016 değil), **yönetici
-yetkisi yok**. Buna rağmen HTTP/2 + TLS uçtan uca doğrulandı.
+> Bu bölümdeki tüm çıktılar **gerçek bir Windows Server 2016 Datacenter**
+> makinesinde çalıştırılmıştır (hedef canlı sunucu; IP adresi güvenlik nedeniyle
+> bu depoya yazılmamıştır, özel işletim kaydında tutulur). Tahmin veya simülasyon
+> yoktur.
 
-**ALPN/TLS probe sonucu:**
-
-```text
-Target      : www.microsoft.com:443
-NegotiatedProtocol : h2
-SslProtocol        : Tls12
-CipherAlgorithm    : TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
-```
-
-**MagicOnion gRPC probe sonucu** (Kestrel `HttpProtocols.Http2` + `UseHttps`,
-`netstandard2.1` Contracts + `net10.0` Server/Client, MagicOnion 7.11.0,
-MessagePack 3.1.12):
+**Ortam (ölçülen):**
 
 ```text
-[CLIENT] requestVersion=2.0 responseVersion=2.0 status=200
-[CLIENT] RESULT=pong:hello
+ProductName : Microsoft Windows Server 2016 Datacenter
+Version     : 10.0.14393   Build: 14393   64 bit
+RAM         : 4 GB
+PowerShell  : 5.1.14393.3471
+.NET        : Microsoft.AspNetCore.App 10.0.0 / Microsoft.NETCore.App 10.0.0
+			  (SDK kurulu değil — yalnızca runtime)
+IIS         : W3SVC Running (80/443 dolu, bkz. §2.8)
 ```
+
+**.NET 10'un bu işletim sisteminde gerçekten çalıştığının kanıtı:** aşağıdaki
+probe uygulaması `net10.0` olarak yayınlandı ve bu makinede **10.0.0 runtime**
+üzerinde çalıştı (roll-forward başarılı).
+
+**Probe uygulaması:** `Microsoft.NET.Sdk.Web`, `net10.0`, Kestrel
+`ListenAnyIP(5443, HttpProtocols.Http1AndHttp2 + UseHttps)`,
+`AddMagicOnion()` + `MapMagicOnionService()`, MagicOnion **7.11.0**,
+MessagePack **3.1.12**. İstemci tarafı `GrpcChannel` + `MagicOnionClient.Create`.
+Sertifika: kod içinde üretilen self-signed (yalnızca taşıma kanıtı için; canlıda
+§3.2'deki gerçek sertifika kullanılır).
+
+**a) Sunucu makinesinin kendisinden (loopback) — tam çıktı:**
 
 ```text
-info: Microsoft.AspNetCore.Hosting.Diagnostics[1]
-	  Request starting HTTP/2 POST https://localhost:5001/IProbeService/PingAsync - application/grpc
-[SERVER] protocol=HTTP/2 alpn=h2
-info: Microsoft.AspNetCore.Hosting.Diagnostics[2]
-	  Request finished HTTP/2 POST https://localhost:5001/IProbeService/PingAsync - 200 - application/grpc 91.5ms
+--- SERVER STDOUT ---
+info: Microsoft.Hosting.Lifetime[14] Now listening on: https://[::]:5443
+SERVER_READY port=5443 certThumbprint=6E3FF8D9DBC9214697FCC7B76306DCC18C968D61
+info: Microsoft.Hosting.Lifetime[0] Application started. Press Ctrl+C to shut down.
+info: Microsoft.Hosting.Lifetime[0] Hosting environment: Production
+--- CLIENT (loopback on Server 2016) ---
+=== CLIENT -> 127.0.0.1:5443 ===
+[1] ALPN negotiated : h2
+[1] TLS protocol    : Tls12
+[1] Cipher suite    : TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+[1] RESULT          : PASS
+[2] HTTP status     : 200 OK
+[2] HTTP version    : 2.0
+[2] /info body      : {"protocol":"HTTP/2","scheme":"https","tlsProtocol":"Tls12",
+					   "negotiatedCipherSuite":"TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"}
+[2] RESULT          : PASS
+[3] gRPC reply      : pong:stage0|http=HTTP/2|tls=Tls12|cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+[3] RESULT          : PASS
+=== OVERALL: PASS ===
 ```
 
-**Sonuç:** HTTP/2 over TLS, ALPN `h2`, TLS 1.2 ve HTTP/2 uyumlu cipher suite ile
-gRPC çağrısı başarılı. Derleme **0 uyarı, 0 hata**.
+**b) Geliştirme makinesinden internet üzerinden (gerçek ağ yolu) — tam çıktı:**
 
-### 2.7 Bu makinede UYGULANAMAYAN adımlar
+```text
+=== CLIENT -> <SUNUCU_IP>:5443 ===
+[1] ALPN negotiated : h2
+[1] TLS protocol    : Tls12
+[1] Cipher suite    : TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+[1] RESULT          : PASS
+[2] HTTP status     : 200 OK
+[2] HTTP version    : 2.0
+[2] /info body      : {"protocol":"HTTP/2","scheme":"https","tlsProtocol":"Tls12",
+					   "negotiatedCipherSuite":"TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"}
+[2] RESULT          : PASS
+[3] gRPC reply      : pong:stage0|http=HTTP/2|tls=Tls12|cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+[3] RESULT          : PASS
+=== OVERALL: PASS ===
+```
 
-| Adım | Neden uygulanamadı | Etki |
-| --- | --- | --- |
-| Server 2016'ya özgü kayıt politikaları | Makine Windows 10 19045, Server 2016 değil | Düşük — aynı Schannel/ALPN yığını; canlıda §2.2–2.3 uygulanmalı |
-| `Enable-TlsCipherSuite` | Yönetici yetkisi yok | Düşük — varsayılan sıra zaten HTTP/2 uyumlu |
-| GPO cipher sırası | Yönetici/domain yetkisi yok | Düşük — canlıda §2.3(b) |
-| Schannel EventLogging | Yönetici + yeniden başlatma gerekir | Yok — yalnızca tanılama |
-| TLS 1.3 doğrulaması | Server 2016 desteklemiyor | Yok — tasarım TLS 1.2'ye sabit |
+`[3]` satırındaki `http=HTTP/2` değeri **sunucu tarafında**
+`HttpContext.Request.Protocol` üzerinden okunup yanıtla geri gönderilmiştir; yani
+protokol sürümü sunucu tarafından da doğrulanmıştır.
 
-Tahminle ilerlenmedi; uygulanamayan her adım yukarıda gerekçesiyle listelendi.
+**c) Cleartext HTTP/2 (h2c) — geliştirme modu kanıtı:**
+
+```text
+SERVER_READY h2c port=5444
+=== CLIENT (h2c) -> <SUNUCU_IP>:5444 ===
+[h2c] gRPC reply    : pong:h2c|http=HTTP/2|tls=|cipher=
+[h2c] RESULT        : PASS
+```
+
+**d) Varsayılan cipher suite sırası (ölçülen, ilk 6):**
+
+```text
+  0  TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+  1  TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+  2  TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+  3  TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+  4  TLS_DHE_RSA_WITH_AES_256_GCM_SHA384
+  5  TLS_DHE_RSA_WITH_AES_128_GCM_SHA256
+```
+
+Toplam 38 suite. İlk 6'sı HTTP/2 uyumlu AEAD (GCM) suite'lerdir; bu nedenle
+**§2.3'teki cipher sıralaması bu makinede zorunlu değildir** (yine de önerilir,
+çünkü 22–37 arası zayıf suite'ler — RC4, NULL, 3DES — hâlâ etkindir).
+
+**e) Schannel protokol kayıt anahtarları (ölçülen):**
+
+```text
+SSL 2.0  Server  (anahtar yok -> varsayilan)
+SSL 3.0  Server  (anahtar yok -> varsayilan)
+TLS 1.0  Server  (anahtar yok -> varsayilan)
+TLS 1.1  Server  (anahtar yok -> varsayilan)
+TLS 1.2  Server  (anahtar yok -> varsayilan)
+TLS 1.3  Server  (anahtar yok -> varsayilan)
+```
+
+**f) TLS sürüm kabul testi (ölçülen — ÖNEMLİ BULGU):**
+
+```text
+Tls        KABUL  -> Tls   / Aes256 256bit
+Tls11      KABUL  -> Tls11 / Aes256 256bit
+Tls12      KABUL  -> Tls12 / Aes256 256bit
+```
+
+> **BULGU:** Windows Server 2016 varsayılan yapılandırmasında **TLS 1.0 ve
+> TLS 1.1 hâlâ kabul edilmektedir**. HTTP/2 için bu bir engel değildir (HTTP/2
+> TLS 1.2+ ile çalışır), ancak **güvenlik açığıdır** ve canlıya çıkmadan önce
+> §2.2'deki kayıt anahtarları uygulanmalıdır. Bu değişiklik **yeniden başlatma
+> gerektirir**; canlı sunucuda onay alınmadan uygulanmamıştır.
+
+**Sonuç:** Windows Server 2016 üzerinde **HTTP/2 over TLS, ALPN `h2`, TLS 1.2 ve
+HTTP/2 uyumlu cipher suite ile gerçek MagicOnion gRPC çağrısı başarılıdır** —
+hem loopback hem internet üzerinden. **Plan B'ye (bkz. §10) gerek yoktur.**
+
+### 2.7 Bu makinede UYGULANAMAYAN / UYGULANMAYAN adımlar
+
+| Adım | Durum | Neden | Etki |
+| --- | --- | --- | --- |
+| §2.1 OS sürümü doğrulama | ✅ Uygulandı | — | — |
+| §2.2 TLS 1.2 etkin | ✅ Zaten etkin (varsayılan) | Kayıt anahtarı yok = varsayılan etkin | — |
+| §2.2 TLS 1.0/1.1 kapatma | ⛔ Uygulanmadı | **Yeniden başlatma gerektirir**; makine canlı üretim siteleri barındırıyor, onay alınmadı | **Yüksek** — canlıya çıkmadan önce yapılmalı |
+| §2.3 cipher sırası | ⛔ Uygulanmadı | Varsayılan sıra zaten HTTP/2 uyumlu; zayıf suite temizliği için önerilir | Orta |
+| §2.3(b) GPO cipher sırası | ⛔ Uygulanmadı | Makine WORKGROUP'ta, domain GPO yok | Düşük — yerel `Enable-TlsCipherSuite` yeterli |
+| Schannel EventLogging | ⛔ Uygulanmadı | Yalnızca tanılama amaçlı, yeniden başlatma gerektirir | Yok |
+| TLS 1.3 doğrulaması | ➖ Kapsam dışı | Server 2016 TLS 1.3 desteklemez (Win11/Server 2022+) | Yok — tasarım TLS 1.2'ye sabit |
+| Gerçek CA sertifikası | ⛔ Uygulanmadı | Makinede yalnızca self-signed `CN=<IP>` sertifikası var | **Yüksek** — canlıda §3.2 gerekli |
+
+Tahminle ilerlenmedi; uygulanamayan/uygulanmayan her adım yukarıda gerekçesiyle
+listelendi.
+
+### 2.8 Canlı sunucu paylaşım uyarısı (ölçülen)
+
+Doğrulama yapılan makine **boş bir staging sunucusu değil, canlı bir üretim
+sunucusudur**. Üzerinde şunlar çalışıyor:
+
+```text
+IIS siteleri : MailEnable WebMail, MailEnable WebAdmin,
+			   koseli, koseliapi, korsanski
+80/443       : birden fazla site binding'i (posta./adminposta./koseli.com.tr/
+			   www.koseli.com.tr/korsanski.koseli.com.tr)
+Sertifika    : yalnızca CN=<IP> self-signed (2030-11-01'e kadar)
+Zaman dilimi : Turkey Standard Time
+```
+
+**Sonuçları:**
+
+1. **Port çakışması:** 80 ve 443 HTTP.sys (IIS) tarafından kullanılıyor. Kestrel
+   bu portları **alamaz**. Oyun sunucusu ayrı portlarda (varsayılan 5001/5002)
+   çalışmalı ve önüne bir ters vekil konmalı ya da ayrı bir IP/alt alan adı
+   ayrılmalıdır.
+2. **Ortak makine riski:** Oyun sunucusu bu makinede çalışacaksa, bir çökme veya
+   bellek baskısı (4 GB RAM) mevcut web/mail sitelerini etkiler. Ayrı makine
+   veya en azından kaynak limitleri (`Windows Service` + bellek sınırı) önerilir.
+3. **Yeniden başlatma penceresi:** TLS 1.0/1.1 kapatma gibi değişiklikler
+   yeniden başlatma gerektirir; bu, canlı siteler için planlı bakım penceresi
+   demektir.
+4. **Sertifika:** Canlı TLS için gerçek bir CA sertifikası (Let's Encrypt veya
+   ticari) alınmalıdır; mevcut self-signed sertifika Android istemcide
+   reddedilir.
 
 ---
 

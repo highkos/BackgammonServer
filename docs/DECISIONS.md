@@ -271,24 +271,42 @@ tarafı bugün çalışıyor (ADR-011), ancak:
   uyumlu. `EnableHttp2Tls` kaydı yalnızca HTTP.sys/IIS içindir, Kestrel'i etkilemez.
 - TLS 1.3 Server 2016'da **desteklenmiyor** (Windows 11 / Server 2022+).
 
-**Yerel kanıt (bu makinede uygulandı).** Geliştirme makinesi Windows 10 19045
-(Server 2016 değil), yönetici yetkisi yok. Buna rağmen HTTP/2 + TLS uçtan uca
-doğrulandı:
-- ALPN probe: `NegotiatedProtocol=h2`, `SslProtocol=Tls12`,
-  `Cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`.
-- MagicOnion probe (Kestrel `HttpProtocols.Http2` + `UseHttps`):
-  istemci `requestVersion=2.0 responseVersion=2.0 status=200`;
-  sunucu `Request starting HTTP/2 POST https://localhost:5001/IProbeService/PingAsync
-  - application/grpc`, `Request finished HTTP/2 ... 200 - application/grpc`.
+**Yerel kanıt (gerçek Windows Server 2016 üzerinde uygulandı).** Doğrulama,
+hedef canlı sunucuda (Windows Server 2016 Datacenter, build 14393, 4 GB RAM,
+.NET 10.0.0 runtime, SDK yok) yapıldı. `net10.0` olarak yayınlanan MagicOnion
+7.11.0 + MessagePack 3.1.12 probe uygulaması bu makinede çalıştırıldı:
 
-**Uygulanamayan adımlar.** Bu makinede (a) Windows Server 2016 olmadığı için
-Server 2016'ya özgü kayıt politikaları, (b) yönetici yetkisi olmadığı için
-`Enable-TlsCipherSuite`, GPO ve Schannel EventLogging uygulanamadı. Bu adımlar
-RUNBOOK'ta sırayla ve yetki/yeniden başlatma notlarıyla listelendi.
+- **Loopback (sunucunun kendisinden):** `ALPN=h2`, `Tls12`,
+  `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`, HTTP `2.0`, gRPC yanıtı
+  `pong:stage0|http=HTTP/2|tls=Tls12` → **PASS**.
+- **İnternet üzerinden (geliştirme makinesinden):** aynı sonuçlar → **PASS**.
+- **h2c (cleartext HTTP/2, geliştirme modu):** `pong:h2c|http=HTTP/2` → **PASS**.
+- Sunucu tarafında `HttpContext.Request.Protocol` = `HTTP/2` olarak okundu ve
+  yanıtla geri gönderildi; protokol hem istemci hem sunucu tarafından doğrulandı.
 
-**Sonuç.** Plan B (RUNBOOK): (a) ters vekil/TLS sonlandırma, (b) Server 2022/2025
-veya Linux'a taşıma, (c) WebSocket tabanlı taşıma. Öneri: (b) — kod değişikliği
-gerektirmez.
+**Ölçülen varsayılan cipher sırası (ilk 6):** `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`,
+`..._AES_128_GCM_SHA256`, `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`,
+`..._AES_128_GCM_SHA256`, `TLS_DHE_RSA_WITH_AES_256_GCM_SHA384`,
+`..._AES_128_GCM_SHA256` (toplam 38 suite). İlk 6'sı HTTP/2 uyumlu AEAD
+suite'lerdir → **cipher sırası değişikliği zorunlu değil**.
+
+**Ölçülen olumsuz bulgu.** Aynı makinede TLS 1.0 ve TLS 1.1 **kabul
+edilmektedir** (Schannel protokol kayıt anahtarları yok = varsayılan etkin).
+HTTP/2 için engel değil, ancak güvenlik açığıdır. Kapatma **yeniden başlatma
+gerektirdiği** ve makine canlı üretim siteleri barındırdığı için onay alınmadan
+uygulanmadı (RUNBOOK §2.2, §2.7).
+
+**Uygulanmayan adımlar.** (a) TLS 1.0/1.1 kapatma — yeniden başlatma + canlı
+sunucu riski; (b) cipher sırası/GPO — varsayılan zaten uyumlu, makine
+WORKGROUP'ta; (c) Schannel EventLogging — yalnızca tanılama; (d) gerçek CA
+sertifikası — makinede yalnızca self-signed `CN=<IP>` var. Hepsi RUNBOOK §2.7'de
+gerekçesiyle listelendi.
+
+**Sonuç.** **Plan B'ye gerek yoktur.** Windows Server 2016 üzerinde HTTP/2 over
+TLS + MagicOnion gRPC uçtan uca çalışıyor. Yine de (a) TLS 1.0/1.1 kapatma,
+(b) gerçek CA sertifikası, (c) 2027 öncesi Server 2022/2025'e geçiş (ADR-010)
+canlıya çıkmadan önce tamamlanmalıdır. Plan B seçenekleri (ters vekil, işletim
+sistemi taşıma, WebSocket) RUNBOOK §10'da yedek olarak korunur.
 
 ---
 
@@ -371,3 +389,33 @@ gerektiren MessagePack doğrudan sabitlendi.
 
 **Sonuç.** Üçüncü taraf uyarıları (ör. NU1902) derlemeyi kırar; bu istenen
 davranıştır ve MessagePack pininin nedenidir.
+
+---
+
+## ADR-017 — Canlı sunucu paylaşımlıdır; Kestrel 80/443 kullanamaz
+
+**Bağlam.** Doğrulama sırasında hedef canlı sunucunun boş bir staging makinesi
+değil, **çalışan bir üretim sunucusu** olduğu ölçüldü: IIS üzerinde MailEnable
+WebMail/WebAdmin ve `koseli`, `koseliapi`, `korsanski` siteleri; 80 ve 443
+portlarında birden fazla binding; yalnızca self-signed `CN=<IP>` sertifikası;
+4 GB RAM; makine WORKGROUP'ta.
+
+**Karar.**
+1. Kestrel **80/443 portlarını kullanmaz**. Oyun sunucusu varsayılan olarak
+   **5001 (gRPC/HTTP2)** ve **5002 (health/HTTP1)** portlarında çalışır.
+2. Canlıda istemcilerin `https://<alan-adı>:5001` gibi bir porta doğrudan
+   bağlanması istenmez. Önerilen topoloji: oyun için ayrı bir alt alan adı
+   (ör. `game.example.com`) ve **IIS ARR / YARP ters vekil** ile TLS
+   sonlandırma; ters vekil HTTP/2'yi uçtan uca korumalıdır (bkz. RUNBOOK §10a).
+3. Oyun sunucusu bu makinede çalıştırılacaksa **ayrı bir Windows Service**
+   olarak, kaynak limitleriyle çalıştırılır ve mevcut sitelerle çakışmayacak
+   şekilde izlenir. Tercih edilen: ayrı makine.
+4. Canlı TLS için **gerçek CA sertifikası** zorunludur; mevcut self-signed
+   sertifika Android istemcide reddedilir.
+
+**Gerekçe.** HTTP.sys 80/443'ü tek başına sahiplenir; Kestrel aynı portu
+bağlayamaz (`AddressInUseException`). Ayrıca 4 GB RAM'de oyun sunucusu + mail +
+web siteleri birlikte çalıştığında bellek baskısı mevcut hizmetleri düşürebilir.
+
+**Sonuç.** Aşama 1'de port/alan adı topolojisi ve ters vekil kararı netleştirilmeli.
+Bu ADR, RUNBOOK §2.8 ve §10a ile birlikte okunmalıdır.

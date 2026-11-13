@@ -537,7 +537,7 @@ Aşama 1 mimarisi aşağıdakileri kırmadan karşılar:
 | --- | --- | --- | --- |
 | R1 | Windows Server 2016 genişletilmiş destek **13.01.2027**'de bitiyor | Canlı güvenlik yaması yok | 2027 öncesi Server 2022/2025 veya Linux'a geçiş planı; ESU bütçesi |
 | R2 | Server 2016'da TLS 1.3 yok | Gelecekte cipher uyumu | TLS 1.2 + ECDHE/AES-GCM yeterli; TLS 1.3'e geçiş OS yükseltmesiyle |
-| R3 | Bu makine Server 2016 değil ve yönetici değil | Makine düzeyi TLS adımları uygulanamadı | `RUNBOOK.md`'de adımlar + gerçek Server 2016'da doğrulama görevi |
+| R3 | ~~Bu makine Server 2016 değil ve yönetici değil~~ → **ÇÖZÜLDÜ**: gerçek Windows Server 2016 Datacenter (build 14393) üzerinde uçtan uca doğrulandı | Yok | Kanıt: `RUNBOOK.md` §2.6, `DECISIONS.md` ADR-011 |
 | R4 | MagicOnion'da yerleşik oturum kurtarma yok | Yeniden bağlanma uygulama katmanında | Tasarım uygulandı; test edilecek |
 | R5 | Bot maçlarının rating'e etkisi | Puan çiftliği | Varsayılan: derecelendirmesiz; onay bekliyor |
 | R6 | Yeniden başlatmada maç devamı | Karmaşıklık | Varsayılan `Resume`; `AbortWithRatingPreserved` alternatifi; onay bekliyor |
@@ -545,6 +545,8 @@ Aşama 1 mimarisi aşağıdakileri kırmadan karşılar:
 | R8 | Android cleartext yasağı | Geliştirme zorluğu | Geliştirmede TLS + dev cert veya geçici `network_security_config`; canlıda TLS |
 | R9 | Unity 2022.3 C# 9 sınırı | Paylaşılan kodda C# 10+ kullanılamaz | `LangVersion=9.0`; mimari test |
 | R10 | `Enable-TlsCipherSuite` yeniden başlatma gereksinimi dokümanlarda çelişkili | Bakım penceresi | Yeniden başlatma önerilir; `RUNBOOK.md`'de not |
+| R11 | **Canlı sunucu paylaşımlı**: IIS 80/443'ü kullanıyor (MailEnable + 5 site), 4 GB RAM, yalnızca self-signed sertifika | Kestrel 80/443'ü alamaz; bellek baskısı mevcut siteleri düşürebilir | Ayrı port (5001/5002) + ters vekil veya ayrı makine; gerçek CA sertifikası. `DECISIONS.md` ADR-017, `RUNBOOK.md` §2.8 |
+| R12 | **TLS 1.0/1.1 canlıda hâlâ açık** (ölçüldü) | Güvenlik açığı (HTTP/2 için engel değil) | `RUNBOOK.md` §2.2 kayıt anahtarları + yeniden başlatma; onay bekliyor |
 
 ## 17. Kaynaklar
 
