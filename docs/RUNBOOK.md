@@ -421,10 +421,21 @@ Zaman dilimi : Turkey Standard Time
 3. **Yeniden başlatma penceresi:** TLS/cipher değişiklikleri yeniden başlatma
    gerektirir; bu, canlı siteler için planlı bakım penceresi demektir.
 4. **Sertifika:** ✅ Gerçek CA sertifikaları bağlı ve otomatik yenilenecek
-   (win-acme, görev `\win-acme renew`).
+   (win-acme, görev `\win-acme renew`). Ölçülen durum §3.3.1'de.
+5. **SQL 1433:** SQL Server `0.0.0.0:1433` üzerinde dinler ama dış erişim
+   `BG-SQL-1433-LocalOnly` firewall kuralı (`RemoteAddress=127.0.0.1`) ile
+   engellenmiştir. Geliştirme makinesinden `Test-NetConnection -Port 1433` =
+   **False** olarak doğrulandı.
+6. **`korsanski` catch-all:** `korsanski` sitesi `*:443:` (hostname'siz) bağlamaya
+   sahip ve eski sunucunun kendinden imzalı sertifikasını (`CN=192.227.177.143`)
+   kullanıyor. Bilinmeyen SNI adı veya çıplak IP ile HTTPS çağrısı bu sertifikayı
+   alır. Bu, taşınmadan önceki yapılandırmanın birebir aynısıdır; canlı davranış
+   izinsiz değiştirilmedi. Kaldırmak için:
+   ```powershell
+   Remove-WebBinding -Name 'korsanski' -Protocol https -Port 443 -HostHeader ''
+   ```
 
 ---
-
 ## 3. Sertifika alma ve yenileme
 
 ### 3.1 Geliştirme
@@ -485,6 +496,69 @@ Unity istemcisi `YetAnotherHttpHandler` **OS sertifika deposunu kullanmaz**
 - Yenileme sonrası `Restart-Service BackgammonServer` çalıştırın (Kestrel
   sertifikayı başlangıçta okur).
 - Sertifika bitişine **30 gün** kala uyarı veren bir izleme ekleyin.
+
+#### 3.3.1 Bu makinede ölçülen yenileme durumu
+
+Yenileme yapılandırmaları `C:\ProgramData\win-acme\acme-v02.api.letsencrypt.org\`
+altında **4 adet** `*.renewal.json` olarak mevcut ve hepsi IIS'te bağlı
+thumbprint'lerle eşleşiyor:
+
+```text
+-4048dSknUWF2MzpeKImLA  posta.koseli.com.tr        -> 603AD47C…  SiteId 5
+57NNhInoOkOs2QSgRNlL9A  adminposta.koseli.com.tr  -> 0E6B3815…  SiteId 6
+mmKbNEEmC0m6N0xpu9Mdjw  koseli.com.tr + www       -> 491F3DC9…  SiteId 2
+rw4GHiARA0-pu-uUlnvNkg  api.koseli.com.tr         -> A4E8E2CE…  SiteId 3
+```
+
+`wacs.exe --renew` çalıştırıldı → **EXITCODE=0**, ACME hesabına bağlandı
+(`acct/3998732952`), 4 yenileme de ayrıştırıldı:
+
+```text
+Renewal [Manual] posta.koseli.com.tr       is due after 2027/1/8
+Renewal [Manual] adminposta.koseli.com.tr  is due after 2027/1/8
+Renewal [Manual] koseli.com.tr             is due after 2027/1/8
+Renewal [Manual] api.koseli.com.tr         is due after 2027/1/8
+```
+
+Zamanlanmış görev `\win-acme renew (acme-v02.api.letsencrypt.org)` durumu
+**Ready**, sonraki çalışma **15.11.2026 09:19**, rastgele gecikme 4 saat,
+`RenewalDays=55`.
+
+> **Dikkat:** Yenileme yapılandırmaları `C:\win-acme` altında **değil**,
+> `C:\ProgramData\win-acme\<endpoint>\` altındadır. `C:\win-acme` içinde
+> yalnızca `wacs.exe` ve `settings.json` bulunur. Yanlış dizine bakıp "yenileme
+> yok" sonucuna varmayın.
+
+#### 3.3.2 Artık sertifika temizliği
+
+WebHosting deposunda eski sunucudan kalan **4 artık sertifika** silindi
+(hiçbiri IIS'te bağlı değildi):
+
+```text
+SİLİNDİ  DB2ADD0F…  CN=koseli.com.tr             21.12.2026
+SİLİNDİ  D0FC42B3…  CN=koseli.com.tr             12.02.2027 15:40:25  (491F3DC9 ile değiştirildi)
+SİLİNDİ  964CA98D…  CN=posta.koseli.com.tr       11.02.2027
+SİLİNDİ  10050370…  CN=adminposta.koseli.com.tr  11.02.2027
+```
+
+Kalan 4 sertifika (hepsi IIS'e bağlı, hepsi **12.02.2027**'de doluyor):
+
+```text
+491F3DC9…  CN=koseli.com.tr             -> koseli (4 bağlama)
+A4E8E2CE…  CN=api.koseli.com.tr         -> koseliapi
+603AD47C…  CN=posta.koseli.com.tr       -> MailEnable WebMail
+0E6B3815…  CN=adminposta.koseli.com.tr  -> MailEnable WebAdmin
+```
+
+Temizlik sonrası site sağlığı (internetten):
+
+```text
+https://koseli.com.tr/                     -> 200  ssl_verify=0
+https://www.koseli.com.tr/                 -> 200  ssl_verify=0
+https://posta.koseli.com.tr/               -> 302  ssl_verify=0
+https://adminposta.koseli.com.tr/          -> 302  ssl_verify=0
+https://api.koseli.com.tr/weatherforecast  -> 200  ssl_verify=0
+```
 
 ---
 

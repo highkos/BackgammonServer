@@ -503,6 +503,15 @@ yüklendi; `korsanski` kapsam dışı (çalışır durumda bırakıldı, doğrul
 7. TLS sıkılaştırma **uygulandı**: TLS 1.0/1.1 kapalı, TLS 1.2/1.3 açık,
    6 zayıf cipher devre dışı (26 suite kaldı).
 8. RDP NLA zorunlu, SMBv1 kapalı, NTP yapılandırıldı.
+9. **Sertifika temizliği:** WebHosting deposunda eski sunucudan kalan 4 artık
+   sertifika silindi (hiçbiri IIS'te bağlı değildi). Kalan 4 sertifika IIS
+   bağlamalarıyla birebir eşleşiyor.
+10. **Otomatik yenileme doğrulandı:** `C:\ProgramData\win-acme\<endpoint>\`
+    altında 4 adet `*.renewal.json` mevcut; `wacs.exe --renew` **EXITCODE=0**
+    ile çalıştı, 4 yenileme de ayrıştırıldı, sonraki çalışma 15.11.2026 09:19.
+11. **SQL 1433 dış erişimi firewall ile kapatıldı** (`BG-SQL-1433-LocalOnly`,
+    `RemoteAddress=127.0.0.1`); geliştirme makinesinden `Test-NetConnection`
+    = **False** olarak doğrulandı.
 
 **Gerekçe.** Ücretsiz sürümler kullanıcı talebidir ve maliyeti sıfırlar.
 Developer Edition üretim dışı kullanım için lisanslıdır; canlıya çıkmadan önce
@@ -516,5 +525,11 @@ lisans durumu gözden geçirilmelidir.
 - **4 GB RAM** SQL + IIS + MailEnable + Node.js için dardır.
 - **WinRM 5985 (HTTP)** internete açık; kısıtlanmalı veya HTTPS'e alınmalı.
 - Uygulamalar `sa` ile bağlanıyor; uygulama başına en az yetkili girişe geçilmeli.
+- **`korsanski` catch-all sertifikası:** `*:443:` bağlaması eski sunucunun
+  kendinden imzalı sertifikasını (`CN=192.227.177.143`) sunar. Taşınmadan önceki
+  yapılandırmanın birebir aynısıdır; canlı davranış izinsiz değiştirilmedi.
+  Kaldırma komutu `RUNBOOK.md` §2.8'de.
+- **Sertifika bitişi 12.02.2027:** yenileme otomatik ama izleme yok; bitişten
+  30 gün önce uyarı veren bir kontrol eklenmeli.
 
 Ayrıntılı geri yükleme raporu: `server-migration/04-RESTORE-REPORT.md` (repo dışı).
