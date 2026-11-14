@@ -529,20 +529,29 @@ yüklendi; `korsanski` kapsam dışı (çalışır durumda bırakıldı, doğrul
     (`sc.exe failure`) eklendi; `BG-DNS-Watchdog` (5 dk, SYSTEM) ve
     `BG-DNS-ZoneBackup` (günlük 03:30, 30 gün saklama) zamanlanmış görevleri
     kuruldu ve ilk çalıştırmaları doğrulandı.
+15. **Registrar paneli erişimi alındı, delegasyon değiştirilmedi (karar D).**
+    `reg.com.tr` (WHMCS) paneline giriş yapıldı; `koseli.com.tr` domain id
+    **3706**, mevcut NS `ns1`/`ns2.koseli.com.tr`, NS değiştirme formu
+    `POST /clientarea.php?action=domaindetails` (`sub=savens`,
+    `nschoice=custom`, `ns1..ns5`). **Panelde DNS barındırma yok** — "Gelişmiş
+    DNS" aynı sayfaya dönüyor, `tabAddons` yalnızca e-posta paketi satıyor.
+    Bu nedenle "registrar'ın kendi DNS'i" seçeneği elendi; tek gerçek aday
+    Cloudflare'di ve kullanıcı bu aşamada taşıma yapmamayı seçti. Mevcut
+    azaltıcılar (karar 14) yeterli kabul edildi. Taşıma prosedürü
+    `RUNBOOK.md` §2.10'da hazır bekliyor.
 
 **Gerekçe.** Ücretsiz sürümler kullanıcı talebidir ve maliyeti sıfırlar.
 Developer Edition üretim dışı kullanım için lisanslıdır; canlıya çıkmadan önce
 lisans durumu gözden geçirilmelidir.
 
 **Sonuç / açık riskler.**
-- **DNS tek nokta arızası — KISMEN ÇÖZÜLDÜ, kalıcı çözüm bloke:** sunucu kendi
+- **DNS tek nokta arızası — KABUL EDİLDİ (bilinçli erteleme):** sunucu kendi
   yetkili ad sunucusudur; `.com.tr` delegasyonu `ns1`/`ns2.koseli.com.tr` →
   **aynı IP** (`192.227.177.143`). Sunucu düşerse alan adı tamamen çözümlenemez.
-  Registrar **Gri Teknoloji A.Ş.** (NIC `gri15`, +90-312-4727474) olarak
-  tespit edildi ancak **panel kimlik bilgileri elimizde yok**; delegasyon
-  değiştirilemedi. Uygulanan ara çözümler (watchdog + günlük zone yedeği +
-  servis kurtarma politikası) `RUNBOOK.md` §2.10'da. Kalıcı çözüm için
-  kullanıcıdan registrar erişimi gerekiyor.
+  Registrar **Gri Teknoloji A.Ş.** (NIC `gri15`, +90-312-4727474) ve panel
+  erişimi **mevcut** (karar 15); delegasyon değiştirilebilir durumda ama
+  kullanıcı 2026-11-14 itibarıyla ertelemeyi seçti. Azaltıcılar
+  `RUNBOOK.md` §2.10'da; Cloudflare taşıma prosedürü aynı bölümde hazır.
 - **Yedekleme yok:** otomatik yedek ve ikinci disk henüz yapılandırılmadı.
   (DNS zone'ları artık günlük yedekleniyor; SQL/IIS/MailEnable yedeklenmiyor.)
 - **4 GB RAM** SQL + IIS + MailEnable + Node.js için dardır.

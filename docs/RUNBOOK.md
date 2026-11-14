@@ -509,8 +509,16 @@ Invoke-CimMethod -CimSession $cs -ClassName Win32_Process -MethodName Create `
 `koseli.com.tr` için **her iki yetkili NS de aynı sunucuya ve aynı IP'ye**
 (`192.227.177.143`) işaret eder. Sunucu düşerse alan adı tamamen çözümlenemez
 hâle gelir. Kalıcı çözüm registrar delegasyonunu değiştirmektir; registrar
-**Gri Teknoloji A.Ş.** (NIC `gri15`, +90-312-4727474) ve panel kimlik bilgileri
-elimizde yok.
+**Gri Teknoloji A.Ş.** (NIC `gri15`, +90-312-4727474), panel
+`https://www.reg.com.tr` (WHMCS, SMS 2FA zorunlu).
+
+> **Registrar paneli incelemesi (2026-11-14):** `reg.com.tr` **DNS barındırma
+> hizmeti vermiyor.** Domain detay sayfasındaki "Gelişmiş DNS" bağlantısı aynı
+> sayfaya dönüyor; panelde yalnızca `tabOverview`, `tabAutorenew`,
+> `tabNameservers`, `tabReglock`, `tabRelease`, `tabAddons` sekmeleri var ve
+> `tabAddons` sadece e-posta paketleri satıyor. Yani A/MX/TXT kaydı girebileceğimiz
+> bir arayüz **yok**; delegasyonu reg.com.tr'ye çevirmek domaini kayıtsız
+> bırakır. Bu yüzden "registrar'ın kendi DNS'i" seçeneği **elendi**.
 
 Bu makinede uygulanan ara çözümler:
 
@@ -548,6 +556,28 @@ sc.exe failure DNS reset= 86400 actions= restart/60000/restart/120000/restart/30
 
 > B ve C DNS'i kurtarır ama **hizmeti** kurtarmaz. Gerçek iş sürekliliği için
 > ikinci bir uygulama sunucusu + yük dengeleyici gerekir (Aşama 1 kapsamı dışı).
+
+**Karar (2026-11-14): D — delegasyon şimdilik değiştirilmiyor.** Registrar
+paneline erişim var ve NS değişikliği teknik olarak mümkün, ancak reg.com.tr'de
+DNS barındırma olmadığı için tek gerçek aday Cloudflare'di; kullanıcı bu aşamada
+taşıma yapmamayı seçti. Mevcut azaltıcılar (servis kurtarma politikası, 5 dk
+watchdog, günlük zone yedeği) yeterli kabul edildi. Karar ADR-019'da kayıtlı;
+taşıma gerekirse aşağıdaki adımlar hazır.
+
+**Cloudflare'e taşıma prosedürü (ileride gerekirse):**
+
+1. Cloudflare'de `koseli.com.tr` zone'u oluştur, atanan 2 NS'i not et.
+2. Zone dosyasından kayıtları içe aktar (`C:\Backups\DNS\<stamp>\koseli.com.tr.dns`
+   veya repo dışı kasadaki `dns\koseli.com.tr.dns`):
+   `A @/www/posta/adminposta/api/korsanski → 192.227.177.143` (**DNS-only,
+   proxy KAPALI** — proxy gRPC/HTTP2'yi bozar), `MX 10 posta.koseli.com.tr`,
+   `TXT @ v=spf1 a mx ip4:192.227.177.143 ~all`, `TXT _dmarc`, DKIM `test._domainkey`.
+3. `reg.com.tr` → Domain Detayları → **DNS Değiştir** sekmesi
+   (`POST /clientarea.php?action=domaindetails`, alanlar: `token`, `id=3706`,
+   `sub=savens`, `referrer=clientarea`, `nschoice=custom`, `ns1..ns5`).
+4. `Resolve-DnsName -Type NS -Server 1.1.1.1 koseli.com.tr` ile yayılımı doğrula.
+5. Yayılım tamamlanana kadar yerel DNS'i **kapatma**; sonra `BG-DNS-Watchdog` ve
+   `BG-DNS-ZoneBackup` görevlerini kaldır.
 
 ---
 ## 3. Sertifika alma ve yenileme
