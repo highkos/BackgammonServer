@@ -220,6 +220,42 @@ sahiplendiği için Kestrel bu portları bağlayamaz:
 
 Güvenlik duvarında yalnızca `5002/TCP` açılır (`BG-GameServer-5002`).
 
+**Canlı altyapı — kuruldu ve doğrulandı (2026-11-14):**
+
+| Öğe | Değer | Doğrulama |
+|---|---|---|
+| DNS | `game.koseli.com.tr` A → `192.227.177.143` | `1.1.1.1` ve `8.8.8.8` üzerinden çözümlendi |
+| Sertifika | `CN=game.koseli.com.tr`, Let's Encrypt, bitiş **2027-02-12**, thumbprint `A8C8D0A0…` | Zincir `ISRG Root X1`'e kadar geçerli; `WebHosting` deposunda; **IIS'e bağlanmadı** |
+| Yenileme | 6. `*.renewal.json` (`win-acme renew` görevi otomatik kapsar) | Yapılandırma sayısı 5 → **6** |
+| Güvenlik duvarı | `BG-GameServer-5002` (TCP 5002, Inbound, Allow, Any) | Etkin |
+| Dağıtım dizini | `C:\BackgammonServer` | Oluşturuldu |
+
+**Uçtan uca kanıt (geliştirme makinesinden, internet üzerinden):**
+
+```text
+GET https://game.koseli.com.tr:5002/   (HttpVersionPolicy.RequestVersionExact)
+STATUS   : 200 OK
+VERSION  : HTTP/2.0
+BODY     : protocol=HTTP/2 tls=True host=game.koseli.com.tr:5002
+```
+
+**Negatif testler (sunucu tarafından, .NET 10):**
+
+| Test | Sonuç |
+|---|---|
+| HTTP/1.1 exact | ❌ Reddedildi (`SocketException`) — port yalnızca HTTP/2 |
+| HTTP/1.0 exact | ❌ Reddedildi |
+| TLS 1.0 | ❌ Reddedildi (`Win32Exception`) |
+| TLS 1.1 | ❌ Reddedildi |
+| TLS 1.2 | ✅ Kabul, `ALPN=h2` |
+| TLS 1.3 | ✅ Kabul, `ALPN=h2` |
+
+> **Not:** Geliştirme makinesi Windows 10 (19045) olduğu için SChannel'da TLS 1.3
+> yok; oradan yapılan testte TLS 1.3 reddedilir. Bu **istemci kısıtıdır**, sunucu
+> kısıtı değil. Sunucu build 20348 TLS 1.3 sunuyor (registry: `TLS 1.3\Server`
+> `Enabled=1`, `DisabledByDefault=0`). Android istemciler için taban çizgi
+> **TLS 1.2**'dir.
+
 ### 5.2 Neden Kestrel + Windows Service?
 
 - Kullanıcının değişmez kısıtı: IIS yerine Kestrel, Windows Service olarak.
@@ -563,10 +599,10 @@ Aşama 1 mimarisi aşağıdakileri kırmadan karşılar:
 | R8 | Android cleartext yasağı | Geliştirme zorluğu | Geliştirmede TLS + dev cert veya geçici `network_security_config`; canlıda TLS |
 | R9 | Unity 2022.3 C# 9 sınırı | Paylaşılan kodda C# 10+ kullanılamaz | `LangVersion=9.0`; mimari test |
 | R10 | `Enable-TlsCipherSuite` yeniden başlatma gereksinimi dokümanlarda çelişkili | Bakım penceresi | Yeniden başlatma önerilir; `RUNBOOK.md`'de not |
-| R11 | **Canlı sunucu paylaşımlı** (kullanıcı onayladı): IIS 80/443'ü kullanıyor (MailEnable + 5 site), SQL Server 2022, Node.js, 4 GB RAM | Kestrel 80/443'ü alamaz; bellek baskısı mevcut siteleri düşürebilir | **ÇÖZÜLDÜ (tasarım)**: Kestrel Windows Service, `5001` h2c (yalnızca dev) / `5002` TLS (prod), `game.koseli.com.tr:5002`. **Ters vekil kullanılmaz** — IIS ARR out-of-process arka uca HTTP/1.1 ile gider ve gRPC'yi kırar (resmi doküman). Yedek plan: IIS **in-process** (build 20348 destekli). Kaynak limitleri + `sc.exe failure`. `DECISIONS.md` ADR-017, `RUNBOOK.md` §2.8, §10 |
+| R11 | **Canlı sunucu paylaşımlı** (kullanıcı onayladı): IIS 80/443'ü kullanıyor (MailEnable + 5 site), SQL Server 2022, Node.js, 4 GB RAM | Kestrel 80/443'ü alamaz; bellek baskısı mevcut siteleri düşürebilir | **ÇÖZÜLDÜ (tasarım + altyapı kuruldu)**: Kestrel Windows Service, `5001` h2c (yalnızca dev) / `5002` TLS (prod), `game.koseli.com.tr:5002`. **Ters vekil kullanılmaz** — IIS ARR out-of-process arka uca HTTP/1.1 ile gider ve gRPC'yi kırar (resmi doküman). Yedek plan: IIS **in-process** (build 20348 destekli). Kaynak limitleri + `sc.exe failure`. **Altyapı 2026-11-14'te kuruldu ve doğrulandı**: DNS A kaydı, 6. Let's Encrypt sertifikası (`A8C8D0A0…`, bitiş 2027-02-12), `BG-GameServer-5002` güvenlik duvarı, `C:\BackgammonServer`; internetten `HTTP/2.0 200` alındı. `DECISIONS.md` ADR-017, `RUNBOOK.md` §2.8, §10, §12 |
 | R12 | ~~TLS 1.0/1.1 canlıda hâlâ açık~~ → **ÇÖZÜLDÜ**: TLS 1.0/1.1 kapatıldı, internetten doğrulandı (bağlantı sıfırlanıyor) | Yok | `RUNBOOK.md` §2.2, §2.6(f) |
 | R13 | **DNS tek nokta arızası — KABUL EDİLDİ (bilinçli erteleme)**: sunucu kendi yetkili ad sunucusu (`ns1`/`ns2.koseli.com.tr` → **aynı IP** `192.227.177.143`) | Sunucu düşerse alan adı tamamen çözümlenemez | Ara çözüm uygulandı: DNS servis kurtarma politikası + `BG-DNS-Watchdog` (5 dk) + `BG-DNS-ZoneBackup` (günlük). Registrar **Gri Teknoloji A.Ş.** (NIC `gri15`) panel erişimi **alındı** (domain id 3706) ama `reg.com.tr` **DNS barındırma sunmuyor**; tek aday Cloudflare'di ve kullanıcı 2026-11-14'te ertelemeyi seçti. Taşıma prosedürü hazır. `RUNBOOK.md` §2.10, `DECISIONS.md` ADR-019 karar 15 |
-| R14 | **Otomatik yedek yok**, tek disk | Veri kaybı | `RUNBOOK.md` §6 yedekleme betiği + ikinci disk/uzak depo. (DNS zone'ları artık günlük yedekleniyor; SQL/IIS/MailEnable yedeklenmiyor.) |
+| R14 | **Otomatik yedek yok**, tek disk | Veri kaybı | **KABUL EDİLDİ (bilinçli, kullanıcı talimatı 2026-11-14)**: hiçbir otomatik yedek görevi kurulmaz. `RUNBOOK.md` §6'daki betikler yalnızca **elle** çalıştırılır. Disk arızası/fidye/hatalı silme durumunda veri kurtarılamaz. `DECISIONS.md` ADR-021. (DNS zone'ları günlük yedeklenmeye devam ediyor — `BG-DNS-ZoneBackup`.) |
 | R15 | ~~**WinRM 5985 (HTTP)** internete açık~~ → **ÇÖZÜLDÜ**: geniş kurallar devre dışı, yalnızca `BG-WinRM-5985-AdminOnly` (`RemoteAddress=31.206.125.4`) etkin | Yok | `RUNBOOK.md` §2.9, `DECISIONS.md` ADR-019 karar 13 |
 | R16 | ~~**`korsanski` catch-all kendinden imzalı sertifika**~~ → **ÇÖZÜLDÜ**: gerçek Let's Encrypt sertifikası (`AD56A1DB…`) alındı, `*:443:` catch-all ve `0.0.0.0!443` varsayılan bağlaması kaldırıldı, eski kendinden imzalı sertifika silindi. Tüm SSL bağlamaları SNI tabanlı | Yok | `RUNBOOK.md` §2.8(6), `DECISIONS.md` ADR-019 karar 12 |
 

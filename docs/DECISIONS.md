@@ -485,6 +485,22 @@ düşürebilir; bu yüzden limitler ve izleme zorunludur.
 `BG-GameServer-5002` güvenlik duvarı kuralı eklenecek. Bu ADR, RUNBOOK §2,
 §4 ve §10a ile birlikte okunmalıdır.
 
+**Uygulama durumu (2026-11-14) — TAMAMLANDI ve DOĞRULANDI.**
+- `game.koseli.com.tr` A kaydı eklendi; `1.1.1.1` ve `8.8.8.8`'den çözümleniyor.
+- Let's Encrypt sertifikası alındı (`CN=game.koseli.com.tr`, bitiş
+  **2027-02-12**, thumbprint `A8C8D0A024CAC16D8048EA1D37FCC3265E158011`),
+  `WebHosting` deposuna kuruldu, **IIS'e bağlanmadı**. Yenileme yapılandırması
+  sayısı 5 → **6**; mevcut `win-acme renew` görevi hepsini kapsıyor.
+- `BG-GameServer-5002` güvenlik duvarı kuralı eklendi (TCP 5002, Inbound, Any).
+- `C:\BackgammonServer` dağıtım dizini oluşturuldu.
+- **Uçtan uca kanıt:** geçici bir Kestrel probe'u 5002'de bu sertifikayla
+  çalıştırıldı; geliştirme makinesinden `HttpVersionPolicy.RequestVersionExact`
+  ile `HTTP/2.0 200` alındı, gövde `protocol=HTTP/2 tls=True`. Negatif testler:
+  HTTP/1.1 ve HTTP/1.0 reddedildi; TLS 1.0/1.1 reddedildi; TLS 1.2 ve TLS 1.3
+  `ALPN=h2` ile kabul edildi. Probe ve geçici dosyalar silindi.
+- **Not:** geliştirme makinesi Windows 10 olduğu için oradan TLS 1.3 testi
+  başarısız görünür; bu **istemci** kısıtıdır, sunucu TLS 1.3 sunmaktadır.
+
 ---
 
 ## ADR-018 — Platform Windows Server 2022'ye taşındı
@@ -627,3 +643,37 @@ zaten otomatik yapıyor).
 
 ---
 
+
+---
+
+## ADR-021 — Otomatik yedekleme yapılmayacak (kullanıcı talimatı)
+
+**Bağlam.** Risk kaydında R14 "otomatik yedek yok, tek disk" açık risk olarak
+duruyordu ve `RUNBOOK.md` §6/§11 yedekleme prosedürleri içeriyordu. Kullanıcı
+2026-11-14'te: *"Otomatik yedek olayını hiç yapma, ben aksini isteyene kadar."*
+
+**Karar.** Bu makinede **hiçbir otomatik yedekleme görevi kurulmaz**:
+- SQL Server yedek görevi yok,
+- IIS `appcmd` yapılandırma yedeği görevi yok,
+- MailEnable yapılandırma yedeği görevi yok,
+- site dosyaları / `C:\Backups` zamanlanmış görevi yok.
+
+**İstisna (kullanıcı talimatından önce kurulmuş, kaldırılmadı):**
+`BG-DNS-ZoneBackup` (günlük 03:30, 30 gün saklama) ve `BG-DNS-Watchdog` (5 dk)
+görevleri **yürürlükte kalır** — bunlar DNS zone yedeği ve servis bekçisidir,
+kullanıcının "otomatik yedek" ifadesiyle kastettiği veri yedeği kapsamına
+girmiyor. Kullanıcı bunların da kaldırılmasını isterse ayrıca talimat verir.
+
+**Gerekçe.** Kullanıcı kararı. Disk alanı (37 GB boş) ve yedek trafiği
+istenmiyor.
+
+**Sonuç / kabul edilen risk.**
+- **R14 açık kalır ve bilinçli olarak kabul edilir.** Disk arızası, fidye
+  yazılımı veya hatalı silme durumunda **veri kurtarılamaz**.
+- `RUNBOOK.md` §6 ve §11'deki yedekleme komutları **elle çalıştırılacak
+  prosedür** olarak kalır (zamanlanmış görev değil). Kullanıcı isterse tek
+  komutla çalıştırabilir.
+- Bu karar geri alınırsa: `RUNBOOK.md` §6'daki betikler `Register-ScheduledTask`
+  ile göreve bağlanır.
+
+---

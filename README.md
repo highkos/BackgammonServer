@@ -206,6 +206,19 @@ Parola `user-secrets` ile verilir (aşağıya bakın).
 `Production` ortamında `Transport:Mode = H2C` ise uygulama **başlamaz** (fail-fast).
 Sertifika ve TLS/HTTP2 adımları: [`docs/RUNBOOK.md` §2–3](docs/RUNBOOK.md).
 
+### Canlı uç nokta (kurulu)
+
+| Öğe | Değer |
+|---|---|
+| Adres | `https://game.koseli.com.tr:5002` |
+| Protokol | HTTP/2 (TLS 1.2 / TLS 1.3, `ALPN=h2`) |
+| Sertifika | Let's Encrypt, `CN=game.koseli.com.tr`, bitiş **2027-02-12** |
+| Sertifika deposu | `LocalMachine\WebHosting` (IIS'e bağlı değil) |
+| Güvenlik duvarı | `BG-GameServer-5002` (TCP 5002) |
+| Dağıtım dizini | `C:\BackgammonServer` |
+
+Kurulum, doğrulama ve sorun giderme: [`docs/RUNBOOK.md` §12](docs/RUNBOOK.md).
+
 ---
 
 ## Sırlar

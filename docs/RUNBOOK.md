@@ -1102,3 +1102,138 @@ yeniden başlatılır.
 Mesai içinde güvenle yapılabilir: IIS site/pool değişikliği, win-acme
 sertifika yenileme, uygulama dağıtımı, DNS kayıt değişikliği, güvenlik duvarı
 kuralı ekleme, oyun sunucusu servisini yeniden başlatma.
+
+---
+
+## 12. Oyun sunucusu altyapısı (`game.koseli.com.tr`)
+
+Bu bölüm, ADR-017'de kararlaştırılan topolojinin **sunucuda kurulmuş hâlini**
+ve yeniden kurulum adımlarını içerir. Hepsi 2026-11-14'te uygulandı ve
+doğrulandı.
+
+### 12.1 Kurulu durum
+
+| Öğe | Değer |
+|---|---|
+| DNS | `game.koseli.com.tr` A → `192.227.177.143` |
+| Sertifika | `CN=game.koseli.com.tr`, Let's Encrypt, bitiş **2027-02-12** |
+| Thumbprint | `A8C8D0A024CAC16D8048EA1D37FCC3265E158011` |
+| Sertifika deposu | `LocalMachine\WebHosting` (**IIS'e bağlı değil**) |
+| Yenileme | `C:\ProgramData\win-acme\acme-v02.api.letsencrypt.org\*.renewal.json` (6 adet) |
+| Güvenlik duvarı | `BG-GameServer-5002` — TCP 5002, Inbound, Allow, Profile Any |
+| Dağıtım dizini | `C:\BackgammonServer` |
+| Portlar | `5001` h2c (yalnızca dev), `5002` TLS (prod), `5003` health (localhost) |
+
+### 12.2 Sıfırdan kurulum
+
+```powershell
+# 1) DNS A kaydı
+Add-DnsServerResourceRecordA -Name 'game' -ZoneName 'koseli.com.tr' `
+  -IPv4Address '192.227.177.143' -CreatePtr:$false
+
+# 2) Güvenlik duvarı (yalnızca 5002; 5001 ASLA açılmaz)
+New-NetFirewallRule -DisplayName 'BG-GameServer-5002' `
+  -Description 'Backgammon game server gRPC over TLS' `
+  -Direction Inbound -Protocol TCP -LocalPort 5002 -Action Allow -Profile Any
+
+# 3) Sertifika (Kestrel için depoya, IIS'e DEĞİL)
+Push-Location 'C:\win-acme'
+.\wacs.exe --baseuri https://acme-v02.api.letsencrypt.org/ `
+  --source manual --host game.koseli.com.tr `
+  --validation selfhosting --store certificatestore `
+  --accepttos --notaskscheduler
+Pop-Location
+
+# 4) Dağıtım dizini
+New-Item -ItemType Directory -Path 'C:\BackgammonServer' -Force
+```
+
+> **`--baseuri` zorunlu:** verilmezse win-acme **ZeroSSL**'e bağlanır ve
+> `--emailaddress`/EAB istemediği için `Unable to retrieve required credentials`
+> hatası verir. Mevcut 5 sertifika Let's Encrypt'te olduğu için aynı uç nokta
+> kullanılmalıdır.
+>
+> **`--notaskscheduler`:** mevcut `win-acme renew (acme-v02.api.letsencrypt.org)`
+> görevi tüm `*.renewal.json` dosyalarını zaten kapsar; yeni görev oluşturmak
+> gereksizdir.
+>
+> **`--installation` verilmez:** sertifika IIS'e bağlanmamalıdır. Kestrel
+> `WebHosting` deposundan okur.
+
+### 12.3 Kestrel'de sertifikayı yükleme
+
+```csharp
+static X509Certificate2 LoadGameCert()
+{
+    using var store = new X509Store("WebHosting", StoreLocation.LocalMachine);
+    store.Open(OpenFlags.ReadOnly);
+    return store.Certificates
+        .Find(X509FindType.FindBySubjectDistinguishedName,
+              "CN=game.koseli.com.tr", validOnly: false)
+        .Cast<X509Certificate2>()
+        .OrderByDescending(c => c.NotAfter)
+        .First();
+}
+
+builder.WebHost.ConfigureKestrel(k =>
+{
+    k.ListenAnyIP(5002, lo =>
+    {
+        lo.Protocols = HttpProtocols.Http2;   // HTTP/1.1 kabul edilmez
+        lo.UseHttps(LoadGameCert());
+    });
+});
+```
+
+**Özel anahtar izinleri:** win-acme anahtara `NT AUTHORITY\SYSTEM` ve
+`BUILTIN\Administrators` için FullControl verir. Servis **LocalSystem** olarak
+çalışıyorsa ek işlem gerekmez. Ayrı bir hesapla (`NT SERVICE\BackgammonServer`
+gibi) çalıştırılacaksa anahtara okuma izni verilmelidir:
+
+```powershell
+$cert = Get-ChildItem Cert:\LocalMachine\WebHosting |
+        Where-Object { $_.Subject -like '*game.koseli.com.tr*' }
+$keyFile = "C:\ProgramData\Microsoft\Crypto\RSA\MachineKeys\$($cert.PrivateKey.CspKeyContainerInfo.UniqueKeyContainerName)"
+$acl = Get-Acl $keyFile
+$acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule(
+  'NT SERVICE\BackgammonServer','Read','Allow')))
+Set-Acl -Path $keyFile -AclObject $acl
+```
+
+### 12.4 Doğrulama
+
+```powershell
+# DNS (genel çözümleyiciler)
+Resolve-DnsName game.koseli.com.tr -Type A -Server 1.1.1.1 -DnsOnly
+Resolve-DnsName game.koseli.com.tr -Type A -Server 8.8.8.8 -DnsOnly
+
+# Sertifika zinciri
+$c = Get-ChildItem Cert:\LocalMachine\WebHosting | Where-Object { $_.Subject -like '*game*' }
+$ch = New-Object System.Security.Cryptography.X509Certificates.X509Chain
+$ch.ChainPolicy.RevocationMode = 'Online'
+$ch.Build($c)          # True olmalı
+$ch.ChainElements | ForEach-Object { $_.Certificate.Subject }
+
+# Sertifika IIS'e bağlanmamış olmalı (çıktı boş)
+Get-WebBinding | Where-Object { $_.bindingInformation -like '*game*' }
+
+# Uçtan uca HTTP/2 (geliştirme makinesinden, .NET 10)
+#   HttpRequestMessage.Version = HttpVersion.Version20
+#   VersionPolicy = HttpVersionPolicy.RequestVersionExact
+#   Beklenen: 200 OK, HTTP/2.0
+```
+
+**Bilinen davranış:** Windows 10 istemcilerinde TLS 1.3 testi başarısız olur
+(SChannel TLS 1.3 desteği yok). Sunucu TLS 1.2 ve TLS 1.3'ü `ALPN=h2` ile sunar;
+Android için taban çizgi TLS 1.2'dir.
+
+### 12.5 Sorun giderme
+
+| Belirti | Neden | Çözüm |
+|---|---|---|
+| `Unable to retrieve required credentials` | `--baseuri` verilmemiş, ZeroSSL'e düştü | `--baseuri https://acme-v02.api.letsencrypt.org/` ekle |
+| `AddressInUseException` 5002'de | Eski süreç hâlâ dinliyor | `Get-NetTCPConnection -LocalPort 5002 -State Listen` → PID'i durdur |
+| İstemci `HTTP/1.1` görüyor | `Protocols` ayarlanmamış | `lo.Protocols = HttpProtocols.Http2` |
+| Sertifika bulunamıyor | Yanlış depo | `WebHosting` deposunu kullan (`My` değil) |
+| Dışarıdan bağlantı zaman aşımı | Güvenlik duvarı | `BG-GameServer-5002` kuralını kontrol et |
+| `ALPN` boş dönüyor | TLS 1.0/1.1 denemesi | TLS 1.2+ kullan |
