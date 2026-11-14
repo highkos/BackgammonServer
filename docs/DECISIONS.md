@@ -512,24 +512,48 @@ yüklendi; `korsanski` kapsam dışı (çalışır durumda bırakıldı, doğrul
 11. **SQL 1433 dış erişimi firewall ile kapatıldı** (`BG-SQL-1433-LocalOnly`,
     `RemoteAddress=127.0.0.1`); geliştirme makinesinden `Test-NetConnection`
     = **False** olarak doğrulandı.
+12. **`korsanski` sertifikası gerçek CA'ya alındı:** `korsanski.koseli.com.tr`
+    için Let's Encrypt sertifikası (`AD56A1DB…`, bitiş 2027-02-12) alındı;
+    `*:443:` catch-all bağlama ve `IIS:\SslBindings\0.0.0.0!443` varsayılan
+    bağlaması kaldırıldı; eski kendinden imzalı sertifika silindi. **Tüm SSL
+    bağlamaları artık SNI tabanlıdır** — bilinmeyen SNI/çıplak IP TLS
+    katmanında reddedilir. Yenileme yapılandırması sayısı 4 → **5**.
+13. **WinRM 5985 yönetici IP'sine kısıtlandı:** geniş
+    `Windows Remote Management (HTTP-In)` kuralları devre dışı; yalnızca
+    `BG-WinRM-5985-AdminOnly` (`RemoteAddress=31.206.125.4`, `Profile=Any`)
+    etkin. İlk denemede kural oluşturma hatası (`-DisplayGroup` yerine `-Group`)
+    yüzünden PSSession düştü; SMB + WMI/DCOM ile kurtarıldı. Doğru sıra ve
+    kurtarma yolu `RUNBOOK.md` §2.9'da.
+14. **DNS dayanıklılığı güçlendirildi:** ölü `win-ees13c2cg49` A kaydı
+    silindi; DNS servisine 3 kademeli otomatik yeniden başlatma politikası
+    (`sc.exe failure`) eklendi; `BG-DNS-Watchdog` (5 dk, SYSTEM) ve
+    `BG-DNS-ZoneBackup` (günlük 03:30, 30 gün saklama) zamanlanmış görevleri
+    kuruldu ve ilk çalıştırmaları doğrulandı.
 
 **Gerekçe.** Ücretsiz sürümler kullanıcı talebidir ve maliyeti sıfırlar.
 Developer Edition üretim dışı kullanım için lisanslıdır; canlıya çıkmadan önce
 lisans durumu gözden geçirilmelidir.
 
 **Sonuç / açık riskler.**
-- **DNS tek nokta arızası:** sunucu kendi yetkili ad sunucusudur; `.com.tr`
-  delegasyonu `ns1`/`ns2.koseli.com.tr` → aynı IP'yi gösterir. Zone NS
-  kayıtları delegasyonla **birebir** eşleşmezse tüm sorgular `SERVFAIL` döner.
+- **DNS tek nokta arızası — KISMEN ÇÖZÜLDÜ, kalıcı çözüm bloke:** sunucu kendi
+  yetkili ad sunucusudur; `.com.tr` delegasyonu `ns1`/`ns2.koseli.com.tr` →
+  **aynı IP** (`192.227.177.143`). Sunucu düşerse alan adı tamamen çözümlenemez.
+  Registrar **Gri Teknoloji A.Ş.** (NIC `gri15`, +90-312-4727474) olarak
+  tespit edildi ancak **panel kimlik bilgileri elimizde yok**; delegasyon
+  değiştirilemedi. Uygulanan ara çözümler (watchdog + günlük zone yedeği +
+  servis kurtarma politikası) `RUNBOOK.md` §2.10'da. Kalıcı çözüm için
+  kullanıcıdan registrar erişimi gerekiyor.
 - **Yedekleme yok:** otomatik yedek ve ikinci disk henüz yapılandırılmadı.
+  (DNS zone'ları artık günlük yedekleniyor; SQL/IIS/MailEnable yedeklenmiyor.)
 - **4 GB RAM** SQL + IIS + MailEnable + Node.js için dardır.
-- **WinRM 5985 (HTTP)** internete açık; kısıtlanmalı veya HTTPS'e alınmalı.
+- ~~**WinRM 5985 (HTTP)** internete açık~~ → **ÇÖZÜLDÜ** (karar 13).
 - Uygulamalar `sa` ile bağlanıyor; uygulama başına en az yetkili girişe geçilmeli.
-- **`korsanski` catch-all sertifikası:** `*:443:` bağlaması eski sunucunun
-  kendinden imzalı sertifikasını (`CN=192.227.177.143`) sunar. Taşınmadan önceki
-  yapılandırmanın birebir aynısıdır; canlı davranış izinsiz değiştirilmedi.
-  Kaldırma komutu `RUNBOOK.md` §2.8'de.
+- ~~**`korsanski` catch-all sertifikası**~~ → **ÇÖZÜLDÜ** (karar 12).
+  `korsanski` sitesinin HTTP 500.52 hatası **uygulama seviyesinde ve önceden
+  var olan** bir sorundur (iç içe `wwwroot\wwwroot` → URL Rewrite `Serve subdir`
+  kuralı iki kez ekleniyor); TLS riski taşımıyor.
 - **Sertifika bitişi 12.02.2027:** yenileme otomatik ama izleme yok; bitişten
   30 gün önce uyarı veren bir kontrol eklenmeli.
+- **Domain bitişi 13.09.2027:** otomatik yenileme yok; takvim uyarısı gerekli.
 
 Ayrıntılı geri yükleme raporu: `server-migration/04-RESTORE-REPORT.md` (repo dışı).

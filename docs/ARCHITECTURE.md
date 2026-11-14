@@ -548,9 +548,10 @@ Aşama 1 mimarisi aşağıdakileri kırmadan karşılar:
 | R10 | `Enable-TlsCipherSuite` yeniden başlatma gereksinimi dokümanlarda çelişkili | Bakım penceresi | Yeniden başlatma önerilir; `RUNBOOK.md`'de not |
 | R11 | **Canlı sunucu paylaşımlı**: IIS 80/443'ü kullanıyor (MailEnable + 5 site), SQL Server 2022, Node.js, 4 GB RAM | Kestrel 80/443'ü alamaz; bellek baskısı mevcut siteleri düşürebilir | Ayrı port (5001/5002) + ters vekil veya ayrı makine. `DECISIONS.md` ADR-017, `RUNBOOK.md` §2.8 |
 | R12 | ~~TLS 1.0/1.1 canlıda hâlâ açık~~ → **ÇÖZÜLDÜ**: TLS 1.0/1.1 kapatıldı, internetten doğrulandı (bağlantı sıfırlanıyor) | Yok | `RUNBOOK.md` §2.2, §2.6(f) |
-| R13 | **DNS tek nokta arızası**: sunucu kendi yetkili ad sunucusu (`ns1`/`ns2.koseli.com.tr` → aynı IP) | DNS düşerse alan adı çözümlenemez | İkincil NS (farklı IP/sağlayıcı) ekle. `DECISIONS.md` ADR-019 |
-| R14 | **Otomatik yedek yok**, tek disk | Veri kaybı | `RUNBOOK.md` §6 yedekleme betiği + ikinci disk/uzak depo |
-| R15 | **WinRM 5985 (HTTP)** internete açık | Yetkisiz erişim denemeleri | Kısıtla (IP allowlist) veya HTTPS/5986'ya al. `DECISIONS.md` ADR-019 |
+| R13 | **DNS tek nokta arızası — KISMEN ÇÖZÜLDÜ**: sunucu kendi yetkili ad sunucusu (`ns1`/`ns2.koseli.com.tr` → **aynı IP** `192.227.177.143`) | Sunucu düşerse alan adı tamamen çözümlenemez | Ara çözüm uygulandı: DNS servis kurtarma politikası + `BG-DNS-Watchdog` (5 dk) + `BG-DNS-ZoneBackup` (günlük). **Kalıcı çözüm bloke**: registrar **Gri Teknoloji A.Ş.** (NIC `gri15`) panel erişimi yok. `RUNBOOK.md` §2.10, `DECISIONS.md` ADR-019 |
+| R14 | **Otomatik yedek yok**, tek disk | Veri kaybı | `RUNBOOK.md` §6 yedekleme betiği + ikinci disk/uzak depo. (DNS zone'ları artık günlük yedekleniyor; SQL/IIS/MailEnable yedeklenmiyor.) |
+| R15 | ~~**WinRM 5985 (HTTP)** internete açık~~ → **ÇÖZÜLDÜ**: geniş kurallar devre dışı, yalnızca `BG-WinRM-5985-AdminOnly` (`RemoteAddress=31.206.125.4`) etkin | Yok | `RUNBOOK.md` §2.9, `DECISIONS.md` ADR-019 karar 13 |
+| R16 | ~~**`korsanski` catch-all kendinden imzalı sertifika**~~ → **ÇÖZÜLDÜ**: gerçek Let's Encrypt sertifikası (`AD56A1DB…`) alındı, `*:443:` catch-all ve `0.0.0.0!443` varsayılan bağlaması kaldırıldı, eski kendinden imzalı sertifika silindi. Tüm SSL bağlamaları SNI tabanlı | Yok | `RUNBOOK.md` §2.8(6), `DECISIONS.md` ADR-019 karar 12 |
 
 ## 17. Kaynaklar
 

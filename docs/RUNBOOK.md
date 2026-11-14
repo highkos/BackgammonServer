@@ -402,7 +402,7 @@ IIS siteleri : MailEnable WebMail, MailEnable WebAdmin,
                koseli, koseliapi, korsanski
 80/443       : birden fazla site binding'i (posta./adminposta./koseli.com.tr/
                www.koseli.com.tr/api./korsanski.koseli.com.tr)
-Sertifika    : 4 adet Let's Encrypt (koseli, posta, adminposta, api)
+Sertifika    : 5 adet Let's Encrypt (koseli, posta, adminposta, api, korsanski)
 SQL Server   : 2022 Developer (MSSQLSERVER)
 Mail         : MailEnable 10.62 (25/110/143/465/993/995)
 Node.js      : tmdb-embed-api (NSSM servisi, port 8787)
@@ -426,14 +426,128 @@ Zaman dilimi : Turkey Standard Time
    `BG-SQL-1433-LocalOnly` firewall kuralı (`RemoteAddress=127.0.0.1`) ile
    engellenmiştir. Geliştirme makinesinden `Test-NetConnection -Port 1433` =
    **False** olarak doğrulandı.
-6. **`korsanski` catch-all:** `korsanski` sitesi `*:443:` (hostname'siz) bağlamaya
-   sahip ve eski sunucunun kendinden imzalı sertifikasını (`CN=192.227.177.143`)
-   kullanıyor. Bilinmeyen SNI adı veya çıplak IP ile HTTPS çağrısı bu sertifikayı
-   alır. Bu, taşınmadan önceki yapılandırmanın birebir aynısıdır; canlı davranış
-   izinsiz değiştirilmedi. Kaldırmak için:
-   ```powershell
-   Remove-WebBinding -Name 'korsanski' -Protocol https -Port 443 -HostHeader ''
-   ```
+6. **Sertifika kapsamı:** ✅ **Çözüldü.** `korsanski` için gerçek Let's Encrypt
+   sertifikası alındı (`AD56A1DB…`, bitiş 2027-02-12) ve `*:443:` catch-all
+   bağlama ile `IIS:\SslBindings\0.0.0.0!443` varsayılan bağlaması kaldırıldı.
+   Eski kendinden imzalı sertifika (`CN=192.227.177.143`) `LocalMachine\My`
+   deposundan silindi. **Tüm SSL bağlamaları artık SNI tabanlıdır**; bilinmeyen
+   SNI adı veya çıplak IP ile HTTPS bağlantısı TLS katmanında reddedilir
+   (`curl` → `000`). Ayrıntı: `04-RESTORE-REPORT.md` §15.1.
+7. **WinRM 5985:** ✅ **Kısıtlandı.** Geniş `Windows Remote Management (HTTP-In)`
+   kuralları devre dışı; yalnızca `BG-WinRM-5985-AdminOnly` etkin ve
+   `RemoteAddress=31.206.125.4` (geliştirici makinesi). Ayrıntı ve kilitlenme
+   dersi: §2.9.
+8. **DNS tek nokta arızası:** ⚠ **Kısmen çözüldü.** Her iki NS de aynı IP'ye
+   işaret ediyor; kalıcı çözüm registrar (Gri Teknoloji) panel erişimi
+   gerektiriyor. Uygulanan ara çözümler: §2.10.
+
+### 2.9 WinRM erişimini yönetici IP'sine kısıtlama
+
+> ⚠ **Bu işlem sizi sunucudan kilitleyebilir.** Bant dışı bir yol (SMB `C$`
+> paylaşımı veya RDP) hazır olmadan çalıştırmayın.
+
+**Doğru sıra — kısıtlı kuralı ÖNCE oluştur ve doğrula, geniş kuralları AYRI
+adımda kapat:**
+
+```powershell
+# 1) Kısıtlı kuralı oluştur (tek başına, ayrı bir Invoke-Command bloğunda)
+New-NetFirewallRule -DisplayName 'BG-WinRM-5985-AdminOnly' `
+  -Group 'Backgammon Server' `
+  -Description 'WinRM HTTP 5985 - admin dev IP only' `
+  -Direction Inbound -Protocol TCP -LocalPort 5985 -Action Allow `
+  -RemoteAddress 31.206.125.4 -Profile Any
+
+# 2) Kuralın gerçekten etkin olduğunu DOĞRULA
+Get-NetFirewallRule -DisplayName 'BG-WinRM-5985-AdminOnly' |
+  Select-Object DisplayName,Enabled,Action,Profile
+
+# 3) Yeni bir PSSession ile erişimin hâlâ çalıştığını DOĞRULA
+Test-NetConnection -ComputerName 192.227.177.143 -Port 5985
+
+# 4) ANCAK ONDAN SONRA geniş kuralları kapat
+Disable-NetFirewallRule -DisplayName 'Windows Remote Management (HTTP-In)'
+Disable-NetFirewallRule -DisplayName 'Windows Remote Management (HTTP-In)' -Profile Public
+Disable-NetFirewallRule -DisplayName 'BG-WinRM-5985'
+```
+
+**Beklenen son durum:**
+
+| Kural | Enabled | Action | Remote | Profile |
+|---|---|---|---|---|
+| `WINRM-HTTP-In-TCP` | False | Allow | Any | Domain, Private |
+| `WINRM-HTTP-In-TCP-PUBLIC` | False | Allow | LocalSubnet | Public |
+| `BG-WinRM-5985` | False | Allow | Any | Any |
+| **`BG-WinRM-5985-AdminOnly`** | **True** | Allow | **31.206.125.4** | Any |
+
+**Kilitlenirseniz — bant dışı kurtarma (SMB + WMI/DCOM):**
+
+```powershell
+$cred = Get-Credential
+New-PSDrive -Name S -PSProvider FileSystem -Root '\\192.227.177.143\C$' -Credential $cred
+Set-Content S:\Temp\winrm-fix.ps1 -Value $script -Encoding UTF8
+
+# New-CimSession varsayılan olarak WinRM kullanır — DCOM'a zorlayın
+$opt = New-CimSessionOption -Protocol Dcom
+$cs  = New-CimSession -ComputerName 192.227.177.143 -Credential $cred -SessionOption $opt
+Invoke-CimMethod -CimSession $cs -ClassName Win32_Process -MethodName Create `
+  -Arguments @{ CommandLine = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\Temp\winrm-fix.ps1' }
+```
+
+**Tuzaklar:**
+
+- `New-NetFirewallRule` **`-DisplayGroup` parametresini kabul etmez** — doğrusu
+  `-Group`. Yanlış parametre verirseniz kural oluşmaz ama geniş kurallar
+  kapanmış olur → kilitlenme.
+- `New-CimSession` varsayılan olarak **WinRM** kullanır; WinRM kapalıyken
+  `-SessionOption (New-CimSessionOption -Protocol Dcom)` **zorunludur**.
+- `Invoke-Command` ile başlatılan süreçler oturum kapanınca ölür; kalıcı iş için
+  `Invoke-CimMethod Win32_Process Create` veya SYSTEM olarak zamanlanmış görev
+  kullanın.
+
+### 2.10 DNS dayanıklılığı
+
+`koseli.com.tr` için **her iki yetkili NS de aynı sunucuya ve aynı IP'ye**
+(`192.227.177.143`) işaret eder. Sunucu düşerse alan adı tamamen çözümlenemez
+hâle gelir. Kalıcı çözüm registrar delegasyonunu değiştirmektir; registrar
+**Gri Teknoloji A.Ş.** (NIC `gri15`, +90-312-4727474) ve panel kimlik bilgileri
+elimizde yok.
+
+Bu makinede uygulanan ara çözümler:
+
+```powershell
+# 1) DNS servis kurtarma politikası (3 kademeli otomatik yeniden başlatma)
+sc.exe failure DNS reset= 86400 actions= restart/60000/restart/120000/restart/300000
+
+# 2) Watchdog: 5 dakikada bir zone'u sorgular, cevap yoksa DNS'i yeniden başlatır
+#    Görev: BG-DNS-Watchdog (SYSTEM)  ->  C:\tools\bg-dns-watchdog.ps1
+#    Log : C:\Logs\dns-watchdog.log   (sağlıklıyken sessiz)
+
+# 3) Günlük zone yedeği (03:30, 30 gün saklama)
+#    Görev: BG-DNS-ZoneBackup (SYSTEM) ->  C:\tools\bg-dns-backup.ps1
+#    Çıktı: C:\Backups\DNS\<zaman damgası>\<zone>.dns
+#    Log  : C:\Logs\dns-backup.log
+```
+
+> **`dnscmd /zoneexport` tuzağı:** çıktıyı `C:\Windows\System32\dns\<zone>.dns`
+> olarak yazarsanız **canlı zone dosyasının üzerine yazarsınız**. Yedek betiği bu
+> yüzden `<zone>-export.txt` gibi farklı bir ad kullanıp sonra siliyor.
+> `Export-DnsServerZone` bu sunucuda çalışmıyor (`Failed to export the zone
+> content`).
+
+**Zone durumu (doğrulanmış):** `@`, `adminposta`, `api`, `korsanski`, `ns1`,
+`ns2`, `posta`, `www` → hepsi `192.227.177.143`. Eski sunucu hostname kaydı
+`win-ees13c2cg49` silindi. NS kayıtları `ns1`/`ns2.koseli.com.tr`.
+
+**Kalıcı çözüm seçenekleri** (registrar erişimi alındığında):
+
+| Seçenek | Artı | Eksi |
+|---|---|---|
+| **A. Cloudflare (ücretsiz)** | Gerçek anycast, 2+ NS, DDoS koruması, ücretsiz | Mail/SPF/DKIM elle taşınır; proxy modu gRPC'yi bozar → **DNS-only** kalmalı |
+| **B. İkincil DNS (AXFR)** | Zone tek yerde kalır | Sunucu düşerse ikincil eski veriyi sunar; A kaydı hâlâ ölü IP'yi gösterir |
+| **C. İkinci sunucu** | Gerçek yedeklilik | Ek maliyet + yönetim |
+
+> B ve C DNS'i kurtarır ama **hizmeti** kurtarmaz. Gerçek iş sürekliliği için
+> ikinci bir uygulama sunucusu + yük dengeleyici gerekir (Aşama 1 kapsamı dışı).
 
 ---
 ## 3. Sertifika alma ve yenileme
