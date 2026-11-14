@@ -98,19 +98,20 @@ Tüm sürümler `Directory.Packages.props` içinde sabittir. Gerekçeler:
 ### Doğrulama durumu (Aşama 0)
 
 > **Platform değişikliği (2026-11-14):** Canlı sunucu Windows Server 2016'dan
-> **Windows Server 2022**'ye taşınmaktadır (bkz. ADR-018). Aşağıdaki ölçümler
-> Server 2016 üzerinde alınmıştır; Server 2022 kurulumundan sonra
-> **tekrarlanacaktır**.
+> **Windows Server 2022**'ye taşındı ve tüm ortam geri yüklendi (bkz. ADR-018,
+> ADR-019). Aşağıdaki ölçümler **Windows Server 2022 Datacenter (build 20348)**
+> üzerinde tekrarlanmıştır.
 
 | Doğrulama | Durum |
 | --- | --- |
-| .NET 10 runtime'ın Windows Server 2016'da çalışması | ✅ Gerçek makinede doğrulandı (10.0.0 runtime) |
-| HTTP/2 over TLS + ALPN `h2` + TLS 1.2 | ✅ Gerçek Server 2016'da doğrulandı |
+| .NET 10 runtime'ın Windows Server 2022'de çalışması | ✅ Gerçek makinede doğrulandı (10.0.15 runtime) |
+| HTTP/2 over TLS + ALPN `h2` | ✅ Gerçek Server 2022'de doğrulandı |
+| TLS 1.3 müzakeresi | ✅ Loopback'te `Tls13` (internet testinde istemci Win10 olduğu için `Tls12`) |
 | Gerçek MagicOnion gRPC çağrısı (TLS üzerinden) | ✅ Loopback + internet üzerinden PASS |
 | Cleartext HTTP/2 (h2c, geliştirme modu) | ✅ Doğrulandı |
-| TLS 1.0/1.1 kapatma | ⛔ Uygulanmadı — yeniden başlatma + canlı sunucu onayı gerekli |
-| Gerçek CA sertifikası | ⛔ Yok — makinede yalnızca self-signed sertifika var |
-| Windows Server 2022 + TLS 1.3 doğrulaması | ⏳ Kurulum sonrası yapılacak |
+| TLS 1.0/1.1 kapatma | ✅ Uygulandı ve internetten doğrulandı |
+| Gerçek CA sertifikası | ✅ 4 adet Let's Encrypt sertifikası, `ssl_verify=0` |
+| Cipher suite politikası (26 suite, TLS 1.3 başta) | ✅ Uygulandı |
 
 Ayrıntılı kanıt: [`docs/RUNBOOK.md`](docs/RUNBOOK.md) §2.6–2.8,
 [`docs/DECISIONS.md`](docs/DECISIONS.md) ADR-011 ve ADR-017.

@@ -6,25 +6,26 @@ Her karar: bağlam, karar, gerekçe, alternatifler, sonuç/risk. Tarih: 2026-11.
 
 ## ADR-001 — .NET 10 LTS hedefi
 
-**Bağlam.** Sunucu Windows Server 2016 üzerinde canlı çalışacak. En yeni .NET LTS
-isteniyor, ancak işletim sistemi desteği resmî dokümandan doğrulanmalı.
+**Bağlam.** Sunucu Windows Server 2016 üzerinde canlı çalışacaktı; platform daha sonra
+**Windows Server 2022**'ye taşındı (ADR-018). En yeni .NET LTS isteniyor, ancak işletim
+sistemi desteği resmî dokümandan doğrulanmalı.
 
 **Karar.** `net10.0` (SDK `10.0.403`, `global.json` ile sabit; `rollForward: latestPatch`).
 
 **Gerekçe.**
 - .NET destek politikası sayfası: .NET 10 **LTS**, destek bitişi **14 Kasım 2028**.
   .NET 8 ve .NET 9 destek dışı (10 Kasım 2026 itibarıyla). .NET 11 STS'tir.
-- .NET 10 desteklenen işletim sistemleri listesinde **Windows Server 2016** açıkça
-  listelenmiştir (ayrıca 2012/2012 R2 yalnızca ESU ile).
+- .NET 10 desteklenen işletim sistemleri listesinde **Windows Server 2016 ve 2022**
+  açıkça listelenmiştir (ayrıca 2012/2012 R2 yalnızca ESU ile).
 - MagicOnion 7.11.0 sunucu paketi `net10.0` ve `net8.0` hedefler; `net10.0` ile
   birinci sınıf destek.
 
 **Alternatifler.** .NET 8 (destek dışı → reddedildi). .NET 9 (STS + destek dışı →
 reddedildi). .NET 11 (STS → reddedildi).
 
-**Sonuç/Risk.** Sunucu 2016'nın genişletilmiş desteği **13 Ocak 2027**'de bitiyor
-(ESU ile 2030'a kadar). Bu bir yazılım değil **işletim sistemi** riskidir; ADR-010'a
-bakın.
+**Sonuç/Risk.** ~~Sunucu 2016'nın genişletilmiş desteği 13 Ocak 2027'de bitiyor~~ →
+platform Server 2022'ye taşındığı için bu risk **ortadan kalktı**; yeni EOL tarihi
+**14 Ekim 2031**'dir. ADR-010 ve ADR-018'e bakın.
 
 ---
 
@@ -103,7 +104,7 @@ incelemesinde zorunlu kuraldır.
 
 ## ADR-005 — Kestrel, Windows Service olarak (IIS yok)
 
-**Bağlam.** Canlı ortam Windows Server 2016; IIS istenmiyor.
+**Bağlam.** Canlı ortam Windows Server 2022; IIS istenmiyor.
 
 **Karar.** `Microsoft.Extensions.Hosting.WindowsServices` +
 `builder.Services.AddWindowsService()`; `sc.exe`/`New-Service` ile kurulum.
@@ -230,90 +231,108 @@ için yazma eşzamanlılığı düşük. 200 eşzamanlı maç yük testinde doğ
 
 ---
 
-## ADR-010 — Windows Server 2016 yaşam döngüsü riski
+## ADR-010 — Windows Server yaşam döngüsü riski
 
-> **Kısmen geçersiz — bkz. ADR-018.** Canlı platform Windows Server 2022'ye
-> taşınmaktadır. Aşağıdaki EOL analizi tarihsel kayıt olarak korunmuştur.
+> **TAMAMEN GEÇERSİZ — bkz. ADR-018 ve ADR-019.** Canlı platform
+> **Windows Server 2022 Datacenter (build 20348)** olarak yeniden kuruldu.
+> Aşağıdaki Server 2016 EOL analizi yalnızca tarihsel kayıt olarak korunmuştur.
 
-**Bağlam.** Canlı sunucu Windows Server 2016.
+**Bağlam (tarihsel).** İlk ölçümde canlı sunucu Windows Server 2016 idi.
 
-**Karar.** Aşama 1 Server 2016 üzerinde planlanır; risk kayıt altına alınır ve
-taşıma planı hazır tutulur.
+**Karar (tarihsel).** Aşama 1 Server 2016 üzerinde planlanacaktı; risk kayıt
+altına alındı ve taşıma planı hazır tutuldu.
 
-**Gerekçe (resmî Microsoft yaşam döngüsü sayfası).**
+**Gerekçe (resmî Microsoft yaşam döngüsü sayfası, Server 2016).**
 - Ana destek: **12 Ocak 2022**'de bitti.
 - Genişletilmiş destek: **13 Ocak 2027**'de bitiyor.
 - ESU Yıl 1: 2027-01-13 → 2028-01-11; Yıl 2 → 2029; Yıl 3 → **2030-01-08**.
 
-**Sonuç/Risk.** 2027-01-13 sonrası güvenlik güncellemesi yok (ESU hariç). TLS/HTTP2
-tarafı bugün çalışıyor (ADR-011), ancak:
-- TLS 1.3 Server 2016'da **yok** (Windows 11 / Server 2022+).
-- Yeni cipher suite'ler ve sertifika politikaları zamanla uyumsuzlaşabilir.
-- Öneri: 2027 öncesi **Windows Server 2022/2025**'e geçiş. Kestrel platformdan
-  bağımsız olduğu için kod değişikliği gerekmez; yalnızca servis kurulumu, TLS
-  yapılandırması ve sertifika yeniden bağlama gerekir (bkz. RUNBOOK Plan B).
+**Güncel durum (2026-11-14).** Sunucu **Windows Server 2022 Datacenter**
+(build 20348) olarak yeniden kuruldu. Server 2022 genişletilmiş destek bitişi
+**14 Ekim 2031**'dir (resmî Microsoft yaşam döngüsü sayfası). Bu, projenin
+öngörülen canlı ömrü için yeterlidir; Server 2016'nın 2027-01-13 riski ortadan
+kalkmıştır.
+
+**Sonuç/Risk (güncel).**
+- Server 2022 üzerinde **TLS 1.3 mevcuttur** ve doğrulama sırasında gerçekten
+  müzakere edilmiştir (ADR-011).
+- Kalan yaşam döngüsü riski: 2031-10-14 sonrası. O tarihe kadar Server 2025/2028
+  geçişi planlanmalıdır. Kestrel platformdan bağımsız olduğu için kod
+  değişikliği gerekmez; yalnızca servis kurulumu, TLS yapılandırması ve
+  sertifika yeniden bağlama gerekir (bkz. RUNBOOK §10 Plan B).
 
 ---
 
-## ADR-011 — Server 2016 + HTTP/2 over TLS doğrulaması
+## ADR-011 — HTTP/2 over TLS doğrulaması (Windows Server 2022)
 
-> **Kanıtlar arşivlendi — bkz. ADR-018.** Aşağıdaki ölçümler Windows Server 2016
-> üzerinde alınmıştır. Windows Server 2022 kurulumundan sonra doğrulama
-> **tekrarlanacaktır** (TLS 1.3 mevcut olacak).
+> **GÜNCEL SÜRÜM.** Aşağıdaki ölçümler **Windows Server 2022 Datacenter
+> (build 20348)** üzerinde, gerçek Let's Encrypt sertifikasıyla alınmıştır.
+> Server 2016 ölçümleri ADR-018'de tarihsel kayıt olarak korunmuştur.
 
 **Bağlam.** Canlıda gRPC/HTTP2 TLS üzerinden çalışmak zorunda.
 
-**Karar.** Kestrel + Schannel/ALPN ile TLS 1.2 + HTTP/2 kullanılır. Cipher sırası
-**varsayılan** bırakılır (Server 2016 varsayılanı HTTP/2 uyumludur).
+**Karar.** Kestrel + Schannel/ALPN ile **TLS 1.2 ve TLS 1.3** + HTTP/2 kullanılır.
+TLS 1.0 ve TLS 1.1 **kapatılmıştır**. Cipher sırası, TLS 1.3 AEAD suite'leri
+başta olacak şekilde politika ile sabitlenmiştir (26 suite).
 
 **Gerekçe (resmî dokümanlar).**
-- Kestrel HTTP/2 dokümanı: Windows Server 2016 / Windows 10+ üzerinde HTTP/2
-  desteklenir; **ALPN** ve **TLS 1.2+** gerekir; .NET Core 3.0'dan beri varsayılan
-  açık.
-- Windows 10 v1607 / Server 2016 cipher suite dokümanı: varsayılan sıra
-  HTTP/2 uyumludur ve "HTTP/2 web services fail with non-HTTP/2-compatible cipher
-  suites" uyarısını içerir. Varsayılan liste
-  `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384` ile başlar.
-- KB4032720: HTTP/2 uyumlu suite'ler önce gelmeli; Server 2016 varsayılanı zaten
-  uyumlu. `EnableHttp2Tls` kaydı yalnızca HTTP.sys/IIS içindir, Kestrel'i etkilemez.
-- TLS 1.3 Server 2016'da **desteklenmiyor** (Windows 11 / Server 2022+).
+- Kestrel HTTP/2 dokümanı: Windows üzerinde HTTP/2 için **ALPN** ve **TLS 1.2+**
+  gerekir; .NET Core 3.0'dan beri varsayılan açık.
+- Windows cipher suite dokümanı: HTTP/2 uyumlu (AEAD) suite'ler listenin başında
+  olmalı; aksi halde HTTP/2 bağlantıları düşer.
+- TLS 1.3 **Windows 11 / Server 2022+** ile gelir; Server 2016'da yoktur.
+- `EnableHttp2Tls` kaydı yalnızca HTTP.sys/IIS içindir, Kestrel'i etkilemez.
 
-**Yerel kanıt (gerçek Windows Server 2016 üzerinde uygulandı).** Doğrulama,
-hedef canlı sunucuda (Windows Server 2016 Datacenter, build 14393, 4 GB RAM,
-.NET 10.0.0 runtime, SDK yok) yapıldı. `net10.0` olarak yayınlanan MagicOnion
-7.11.0 + MessagePack 3.1.12 probe uygulaması bu makinede çalıştırıldı:
+**Yerel kanıt (gerçek Windows Server 2022 üzerinde uygulandı, 2026-11-14).**
+Hedef canlı sunucu: Windows Server 2022 Datacenter, build 20348, 4 GB RAM,
+.NET 8.0.34 + 10.0.15 runtime, SDK yok. `net10.0` olarak yayınlanan MagicOnion
+7.11.0 + MessagePack 3.1.12 probe uygulaması Kestrel üzerinde 5001 (HTTP/2 + TLS)
+ve 5002 (HTTP/1.1) dinleyerek çalıştırıldı. Sertifika olarak **gerçek Let's Encrypt
+`CN=api.koseli.com.tr`** (WebHosting store, thumbprint `A4E8E2CE…`) kullanıldı.
 
-- **Loopback (sunucunun kendisinden):** `ALPN=h2`, `Tls12`,
-  `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`, HTTP `2.0`, gRPC yanıtı
-  `pong:stage0|http=HTTP/2|tls=Tls12` → **PASS**.
-- **İnternet üzerinden (geliştirme makinesinden):** aynı sonuçlar → **PASS**.
-- **h2c (cleartext HTTP/2, geliştirme modu):** `pong:h2c|http=HTTP/2` → **PASS**.
-- Sunucu tarafında `HttpContext.Request.Protocol` = `HTTP/2` olarak okundu ve
-  yanıtla geri gönderildi; protokol hem istemci hem sunucu tarafından doğrulandı.
+| Test | Sonuç | HTTP | TLS |
+|---|---|---|---|
+| Sunucu loopback `https://127.0.0.1:5001` | **PASS** | `HTTP/2` | `Tls13` |
+| Sunucu loopback `https://api.koseli.com.tr:5001` (tam zincir doğrulama) | **PASS** | `HTTP/2` | `Tls13` |
+| **İnternet üzerinden** (geliştirme makinesi → `https://api.koseli.com.tr:5001`) | **PASS** | `HTTP/2` | `Tls12` |
 
-**Ölçülen varsayılan cipher sırası (ilk 6):** `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`,
-`..._AES_128_GCM_SHA256`, `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`,
-`..._AES_128_GCM_SHA256`, `TLS_DHE_RSA_WITH_AES_256_GCM_SHA384`,
-`..._AES_128_GCM_SHA256` (toplam 38 suite). İlk 6'sı HTTP/2 uyumlu AEAD
-suite'lerdir → **cipher sırası değişikliği zorunlu değil**.
+- Sunucu tarafı günlüğü: `Request starting HTTP/2 POST https://api.koseli.com.tr:5001/IProbeService/Ping - application/grpc` → `200 - application/grpc`.
+- Protokol sürümü **hem istemci hem sunucu tarafında** okunup yanıtla geri
+gönderildi (`HttpContext.Request.Protocol` = `HTTP/2`, `ITlsHandshakeFeature.Protocol` = `Tls13`).
+- İnternet testinde TLS 1.2 müzakeresi görülmesi **istemci tarafı** kısıtıdır:
+  geliştirme makinesi Windows 10 (19045) Schannel'i TLS 1.3 istemcisi olarak
+  desteklemez. Sunucu TLS 1.3'ü sunmaktadır (loopback kanıtı).
 
-**Ölçülen olumsuz bulgu.** Aynı makinede TLS 1.0 ve TLS 1.1 **kabul
-edilmektedir** (Schannel protokol kayıt anahtarları yok = varsayılan etkin).
-HTTP/2 için engel değil, ancak güvenlik açığıdır. Kapatma **yeniden başlatma
-gerektirdiği** ve makine canlı üretim siteleri barındırdığı için onay alınmadan
-uygulanmadı (RUNBOOK §2.2, §2.7).
+**Schannel durumu (ölçüldü).**
 
-**Uygulanmayan adımlar.** (a) TLS 1.0/1.1 kapatma — yeniden başlatma + canlı
-sunucu riski; (b) cipher sırası/GPO — varsayılan zaten uyumlu, makine
-WORKGROUP'ta; (c) Schannel EventLogging — yalnızca tanılama; (d) gerçek CA
-sertifikası — makinede yalnızca self-signed `CN=<IP>` var. Hepsi RUNBOOK §2.7'de
-gerekçesiyle listelendi.
+| Protokol | Server | Client |
+|---|---|---|
+| TLS 1.0 | `Enabled=0, DisabledByDefault=1` | `Enabled=0, DisabledByDefault=1` |
+| TLS 1.1 | `Enabled=0, DisabledByDefault=1` | `Enabled=0, DisabledByDefault=1` |
+| TLS 1.2 | `Enabled=1` | `Enabled=1` |
+| TLS 1.3 | `Enabled=1` | `Enabled=1` |
 
-**Sonuç.** **Plan B'ye gerek yoktur.** Windows Server 2016 üzerinde HTTP/2 over
-TLS + MagicOnion gRPC uçtan uca çalışıyor. Yine de (a) TLS 1.0/1.1 kapatma,
-(b) gerçek CA sertifikası, (c) 2027 öncesi Server 2022/2025'e geçiş (ADR-010)
-canlıya çıkmadan önce tamamlanmalıdır. Plan B seçenekleri (ters vekil, işletim
-sistemi taşıma, WebSocket) RUNBOOK §10'da yedek olarak korunur.
+**Cipher suite politikası (ölçüldü, 26 suite).** İlk iki giriş TLS 1.3
+suite'leridir: `TLS_AES_256_GCM_SHA384`, `TLS_AES_128_GCM_SHA256`; ardından
+`TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`, `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`,
+`TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`, `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`,
+`TLS_DHE_RSA_WITH_AES_128_GCM_SHA256` … RC4/3DES/EXPORT suite **yoktur**.
+
+**İnternetten bağımsız doğrulama (IIS 443, gerçek CA sertifikaları).**
+
+| Test | Sonuç |
+|---|---|
+| `curl --tlsv1.2 --tls-max 1.2 https://api.koseli.com.tr/weatherforecast` | `200`, `ssl_verify=0` |
+| `curl --tlsv1.1 --tls-max 1.1 …` | bağlantı sıfırlandı (kapalı) |
+| `curl --tlsv1.0 --tls-max 1.0 …` | bağlantı sıfırlandı (kapalı) |
+| `https://koseli.com.tr/` | `200`, `ssl_verify=0` |
+| `https://posta.koseli.com.tr/` | `302`, `ssl_verify=0` |
+| `https://adminposta.koseli.com.tr/` | `302`, `ssl_verify=0` |
+
+**Sonuç.** **Plan B'ye gerek yoktur.** Windows Server 2022 üzerinde HTTP/2 over
+TLS + MagicOnion gRPC uçtan uca çalışıyor; TLS 1.3 gerçekten müzakere ediliyor;
+TLS 1.0/1.1 kapalı; gerçek CA sertifikaları bağlı. Plan B seçenekleri (ters
+vekil, işletim sistemi taşıma, WebSocket) RUNBOOK §10'da yedek olarak korunur.
 
 ---
 
@@ -401,28 +420,101 @@ davranıştır ve MessagePack pininin nedenidir.
 
 ## ADR-017 — Canlı sunucu paylaşımlıdır; Kestrel 80/443 kullanamaz
 
-**Bağlam.** Doğrulama sırasında hedef canlı sunucunun boş bir staging makinesi
-değil, **çalışan bir üretim sunucusu** olduğu ölçüldü: IIS üzerinde MailEnable
-WebMail/WebAdmin ve `koseli`, `koseliapi`, `korsanski` siteleri; 80 ve 443
-portlarında birden fazla binding; yalnızca self-signed `CN=<IP>` sertifikası;
-4 GB RAM; makine WORKGROUP'ta.
+> **Güncellendi (2026-11-14, Server 2022).** Sunucu yeniden kuruldu; artık
+> **gerçek Let's Encrypt sertifikaları** var ve TLS 1.0/1.1 kapalı. Paylaşımlı
+> barındırma ve port topolojisi kararı **değişmedi**.
+
+**Bağlam.** Hedef canlı sunucu boş bir staging makinesi değil, **çalışan bir
+üretim sunucusu**: IIS üzerinde MailEnable WebMail/WebAdmin ve `koseli`,
+`koseliapi`, `korsanski` siteleri; 80 ve 443 portlarında birden fazla binding;
+4 GB RAM; makine WORKGROUP'ta. (Server 2022 kurulumundan sonra da aynı site
+envanteri geri yüklendi.)
 
 **Karar.**
 1. Kestrel **80/443 portlarını kullanmaz**. Oyun sunucusu varsayılan olarak
    **5001 (gRPC/HTTP2)** ve **5002 (health/HTTP1)** portlarında çalışır.
 2. Canlıda istemcilerin `https://<alan-adı>:5001` gibi bir porta doğrudan
    bağlanması istenmez. Önerilen topoloji: oyun için ayrı bir alt alan adı
-   (ör. `game.example.com`) ve **IIS ARR / YARP ters vekil** ile TLS
+   (ör. `game.koseli.com.tr`) ve **IIS ARR / YARP ters vekil** ile TLS
    sonlandırma; ters vekil HTTP/2'yi uçtan uca korumalıdır (bkz. RUNBOOK §10a).
 3. Oyun sunucusu bu makinede çalıştırılacaksa **ayrı bir Windows Service**
    olarak, kaynak limitleriyle çalıştırılır ve mevcut sitelerle çakışmayacak
    şekilde izlenir. Tercih edilen: ayrı makine.
-4. Canlı TLS için **gerçek CA sertifikası** zorunludur; mevcut self-signed
-   sertifika Android istemcide reddedilir.
+4. Canlı TLS için **gerçek CA sertifikası** zorunludur. Bu koşul artık
+   **karşılanmıştır**: `koseli.com.tr`, `posta.`, `adminposta.`, `api.`
+   alan adları için Let's Encrypt sertifikaları bağlı ve internetten
+   `ssl_verify=0` ile doğrulanıyor (ADR-011, ADR-019).
 
 **Gerekçe.** HTTP.sys 80/443'ü tek başına sahiplenir; Kestrel aynı portu
 bağlayamaz (`AddressInUseException`). Ayrıca 4 GB RAM'de oyun sunucusu + mail +
 web siteleri birlikte çalıştığında bellek baskısı mevcut hizmetleri düşürebilir.
 
 **Sonuç.** Aşama 1'de port/alan adı topolojisi ve ters vekil kararı netleştirilmeli.
-Bu ADR, RUNBOOK §2.8 ve §10a ile birlikte okunmalıdır.
+Bu ADR, RUNBOOK §2 ve §10a ile birlikte okunmalıdır.
+
+---
+
+## ADR-018 — Platform Windows Server 2022'ye taşındı
+
+**Bağlam.** ADR-010'daki yaşam döngüsü riski (Server 2016 genişletilmiş destek
+bitişi 2027-01-13) ve TLS 1.3'ün Server 2016'da bulunmaması nedeniyle kullanıcı
+canlı sunucuya **Windows Server 2022** kurmaya karar verdi.
+
+**Karar.** Canlı platform **Windows Server 2022 Datacenter (build 20348)**'dir.
+Server 2016 üzerinde alınan tüm ölçümler (ADR-011 eski sürümü) **tarihsel
+kayıttır**; geçerli doğrulama ADR-011'in güncel sürümüdür.
+
+**Gerekçe.**
+- Server 2022 genişletilmiş destek bitişi **14 Ekim 2031** (resmî Microsoft
+  yaşam döngüsü sayfası) → projenin canlı ömrü için yeterli.
+- **TLS 1.3** yalnızca Windows 11 / Server 2022+ üzerinde mevcuttur; doğrulama
+  sırasında gerçekten müzakere edilmiştir (ADR-011).
+- Kestrel platformdan bağımsız olduğu için **kod değişikliği gerekmedi**;
+  yalnızca servis kurulumu, TLS yapılandırması ve sertifika bağlama yapıldı.
+
+**Sonuç.** ADR-010 ve ADR-011'in Server 2016 sürümleri geçersizdir. Ortamın
+nasıl geri yüklendiği ADR-019'da, ayrıntılı rapor repo dışındaki
+`server-migration/04-RESTORE-REPORT.md` dosyasındadır.
+
+---
+
+## ADR-019 — Windows Server 2022 yeniden kurulumu ve ortam geri yüklemesi
+
+**Bağlam.** Kullanıcı, Server 2016'nın proje için uygun olmadığına karar verdi ve
+uzak sunucuya **Windows Server 2022 Datacenter** kurdu. Kurulum öncesinde tüm
+sertifika, şifre, veritabanı, mail sunucusu, DNS ve site ayarları repo dışında
+bir kasaya (`server-migration/`) yedeklendi. Kurulum sonrası kullanıcı
+`korsanski` sitesini kapsam dışı bıraktı ve ücretsiz sürümlerin (SQL Server
+Developer vb.) kurulmasını istedi.
+
+**Karar.**
+1. Platform: **Windows Server 2022 Datacenter build 20348**, hostname
+   `WIN-3B7VHG8DSJL`, 3 vCPU, 4 GB RAM, WORKGROUP.
+2. Veritabanı: **SQL Server 2022 Developer Edition** (ücretsiz, üretim dışı
+   kullanım). `sa` girişi eski parola hash'i ile geri yüklendi; 3 veritabanı
+   (`deneme`, `KorsanFlixDB`, `SmartMoneyDB`) `RESTORE` ile geri alındı.
+3. Web: IIS siteleri `koseli`, `koseliapi`, MailEnable WebMail/WebAdmin geri
+yüklendi; `korsanski` kapsam dışı (çalışır durumda bırakıldı, doğrulanmadı).
+4. Sertifikalar: **win-acme 2.4.1** ile 4 adet Let's Encrypt sertifikası
+   yeniden alındı (WebHosting store) ve IIS binding'lerine bağlandı.
+5. Mail: **MailEnable 10.62** (ücretsiz sürüm) geri yüklendi; 10 posta kutusu,
+   portlar 25/110/143/465/993/995.
+6. Node.js + `tmdb-embed-api` NSSM servisi olarak geri yüklendi (port 8787).
+7. TLS sıkılaştırma **uygulandı**: TLS 1.0/1.1 kapalı, TLS 1.2/1.3 açık,
+   6 zayıf cipher devre dışı (26 suite kaldı).
+8. RDP NLA zorunlu, SMBv1 kapalı, NTP yapılandırıldı.
+
+**Gerekçe.** Ücretsiz sürümler kullanıcı talebidir ve maliyeti sıfırlar.
+Developer Edition üretim dışı kullanım için lisanslıdır; canlıya çıkmadan önce
+lisans durumu gözden geçirilmelidir.
+
+**Sonuç / açık riskler.**
+- **DNS tek nokta arızası:** sunucu kendi yetkili ad sunucusudur; `.com.tr`
+  delegasyonu `ns1`/`ns2.koseli.com.tr` → aynı IP'yi gösterir. Zone NS
+  kayıtları delegasyonla **birebir** eşleşmezse tüm sorgular `SERVFAIL` döner.
+- **Yedekleme yok:** otomatik yedek ve ikinci disk henüz yapılandırılmadı.
+- **4 GB RAM** SQL + IIS + MailEnable + Node.js için dardır.
+- **WinRM 5985 (HTTP)** internete açık; kısıtlanmalı veya HTTPS'e alınmalı.
+- Uygulamalar `sa` ile bağlanıyor; uygulama başına en az yetkili girişe geçilmeli.
+
+Ayrıntılı geri yükleme raporu: `server-migration/04-RESTORE-REPORT.md` (repo dışı).

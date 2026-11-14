@@ -1,11 +1,11 @@
 # Backgammon Server — İşletim Kılavuzu (RUNBOOK)
 
-Hedef ortam: **Windows Server 2016** (canlı), Windows 10/11 (geliştirme).
+Hedef ortam: **Windows Server 2022** (canlı), Windows 10/11 (geliştirme).
 Barındırma: **Kestrel, Windows Service olarak**. IIS kullanılmaz.
 
 İçindekiler:
 1. [Ön koşullar](#1-ön-koşullar)
-2. [Server 2016 TLS/HTTP2](#2-server-2016-tlshttp2)
+2. [Windows Server 2022 TLS/HTTP2](#2-windows-server-2022-tlshttp2)
 3. [Sertifika alma ve yenileme](#3-sertifika-alma-ve-yenileme)
 4. [Windows Service kurulum/kaldırma](#4-windows-service-kurulumkaldırma)
 5. [Yapılandırma ve sırlar](#5-yapılandırma-ve-sırlar)
@@ -23,7 +23,7 @@ Barındırma: **Kestrel, Windows Service olarak**. IIS kullanılmaz.
 | --- | --- | --- |
 | .NET SDK (geliştirme) | 10.0.403 | `global.json` ile sabit |
 | .NET Runtime / ASP.NET Core Runtime (canlı) | 10.0.x | Hosting Bundle gerekmez (IIS yok) |
-| Windows | Server 2016 (build ≥ 14393) | Canlı |
+| Windows | Server 2022 (build ≥ 20348) | Canlı |
 | PowerShell | 5.1+ | Yönetici gerekli adımlar işaretli |
 
 Kurulum (canlı, yönetici):
@@ -36,21 +36,25 @@ dotnet --list-runtimes
 
 ---
 
-## 2. Server 2016 TLS/HTTP2
+## 2. Windows Server 2022 TLS/HTTP2
 
-Bu bölüm, gRPC'nin **HTTP/2 over TLS** üzerinden Windows Server 2016'da
+Bu bölüm, gRPC'nin **HTTP/2 over TLS** üzerinden Windows Server 2022'de
 çalışması için gereken her adımı sırayla verir. Her adımda **yönetici** ve
 **yeniden başlatma** gereksinimi belirtilmiştir.
 
+> **Platform notu.** Canlı platform **Windows Server 2022 Datacenter (build
+> 20348)**'dir (ADR-018). Server 2016 üzerinde alınan ölçümler ADR-011'in eski
+> sürümünde tarihsel kayıt olarak korunmuştur.
+
 ### 2.0 Gereksinim özeti (resmî dokümanlardan)
 
-| Gereksinim | Kaynak | Server 2016 durumu |
+| Gereksinim | Kaynak | Server 2022 durumu |
 | --- | --- | --- |
 | HTTP/2 desteği | Kestrel HTTP/2 dokümanı: Windows Server 2016 / Windows 10+ | ✅ |
 | **ALPN** | Kestrel HTTP/2 dokümanı | ✅ Schannel sağlar, ek yapılandırma yok |
-| **TLS 1.2+** | Kestrel HTTP/2 dokümanı | ✅ Varsayılan açık |
-| HTTP/2 uyumlu cipher suite'ler | Windows 10 v1607 / Server 2016 cipher dokümanı, KB4032720 | ✅ Varsayılan sıra uyumlu |
-| TLS 1.3 | Protocols in TLS/SSL dokümanı | ❌ Desteklenmiyor (Win11/Server 2022+) |
+| **TLS 1.2+** | Kestrel HTTP/2 dokümanı | ✅ Etkin |
+| HTTP/2 uyumlu cipher suite'ler | Windows cipher suite dokümanı, KB4032720 | ✅ TLS 1.3 AEAD suite'leri listenin başında |
+| TLS 1.3 | Protocols in TLS/SSL dokümanı | ✅ **Destekleniyor ve müzakere ediliyor** |
 
 > **Kritik:** HTTP/2, TLS el sıkışmasında ALPN ile `h2` pazarlığına bağlıdır.
 > ALPN yoksa veya seçilen cipher suite HTTP/2 uyumlu değilse bağlantı
@@ -64,64 +68,93 @@ Bu bölüm, gRPC'nin **HTTP/2 over TLS** üzerinden Windows Server 2016'da
 (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion').CurrentBuild
 ```
 
-Beklenen: `ProductName` = `Windows Server 2016 ...`, `CurrentBuild` ≥ `14393`.
+Beklenen: `ProductName` = `Windows Server 2022 ...`, `CurrentBuild` ≥ `20348`.
 **Yönetici:** gerekmez. **Yeniden başlatma:** gerekmez.
 
-### 2.2 TLS 1.2 sunucu tarafını doğrula/etkinleştir
+### 2.2 TLS sürümlerini doğrula/etkinleştir
 
-Server 2016'da TLS 1.2 varsayılan olarak etkindir; yine de doğrulayın.
+Server 2022'de TLS 1.2 ve TLS 1.3 varsayılan olarak etkindir; TLS 1.0/1.1 ise
+**kapatılmalıdır**. Doğrulama:
 
 ```powershell
 $base = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols'
-foreach ($p in 'TLS 1.0','TLS 1.1','TLS 1.2') {
-	$srv = Join-Path $base "$p\Server"
-	if (Test-Path $srv) {
-		"$p Server: Enabled=$((Get-ItemProperty $srv -ErrorAction SilentlyContinue).Enabled) " +
-		"DisabledByDefault=$((Get-ItemProperty $srv -ErrorAction SilentlyContinue).DisabledByDefault)"
-	} else { "$p Server: anahtar yok (varsayılan davranış)" }
+foreach ($p in 'TLS 1.0','TLS 1.1','TLS 1.2','TLS 1.3') {
+	foreach ($side in 'Server','Client') {
+		$k = Join-Path $base "$p\$side"
+		if (Test-Path $k) {
+			$v = Get-ItemProperty $k
+			"$p/$side Enabled=$($v.Enabled) DisabledByDefault=$($v.DisabledByDefault)"
+		} else { "$p/$side (anahtar yok)" }
+	}
 }
 ```
 
-TLS 1.2'yi açıkça etkinleştirmek gerekirse (**yönetici**, **yeniden başlatma**):
+Beklenen (bu makinede ölçülen):
 
-```powershell
-$srv = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.2\Server'
-New-Item -Path $srv -Force | Out-Null
-New-ItemProperty -Path $srv -Name 'Enabled' -Value 1 -PropertyType DWord -Force | Out-Null
-New-ItemProperty -Path $srv -Name 'DisabledByDefault' -Value 0 -PropertyType DWord -Force | Out-Null
+```text
+TLS 1.0/Server Enabled=0 DisabledByDefault=1
+TLS 1.0/Client Enabled=0 DisabledByDefault=1
+TLS 1.1/Server Enabled=0 DisabledByDefault=1
+TLS 1.1/Client Enabled=0 DisabledByDefault=1
+TLS 1.2/Server Enabled=1 DisabledByDefault=0
+TLS 1.2/Client Enabled=1 DisabledByDefault=0
+TLS 1.3/Server Enabled=1 DisabledByDefault=0
+TLS 1.3/Client Enabled=1 DisabledByDefault=0
 ```
 
-> **TLS 1.3'ü etkinleştirmeye çalışmayın.** Server 2016 TLS 1.3 desteklemez;
-> ilgili kayıt anahtarları yok sayılır ve tanılama kafa karıştırır.
+TLS 1.0/1.1'i kapatmak (**yönetici**, **yeniden başlatma**):
+
+```powershell
+$base = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols'
+foreach ($p in 'TLS 1.0','TLS 1.1') {
+	foreach ($side in 'Server','Client') {
+		$k = Join-Path $base "$p\$side"
+		New-Item -Path $k -Force | Out-Null
+		New-ItemProperty -Path $k -Name 'Enabled'           -Value 0 -PropertyType DWord -Force | Out-Null
+		New-ItemProperty -Path $k -Name 'DisabledByDefault' -Value 1 -PropertyType DWord -Force | Out-Null
+	}
+}
+```
+
+> **TLS 1.3'ü kapatmayın.** Server 2022 TLS 1.3'ü destekler ve doğrulama
+> sırasında gerçekten müzakere edilmiştir (§2.6).
 
 ### 2.3 Cipher suite sırasını doğrula
 
-Server 2016 varsayılan sırası HTTP/2 uyumludur. Kontrol:
+Server 2022 varsayılan sırası HTTP/2 uyumludur ve TLS 1.3 suite'leri ile başlar.
+Kontrol:
 
 ```powershell
-Get-TlsCipherSuite | Select-Object -First 12 Name, Protocol
+$k = 'HKLM:\SYSTEM\CurrentControlSet\Control\Cryptography\Configuration\Local\SSL\00010002'
+(Get-ItemProperty $k).Functions
 ```
 
-Beklenen ilk dörtlü (HTTP/2 uyumlu, GCM + ECDHE):
+Beklenen ilk girişler (bu makinede ölçülen, toplam **26** suite):
 
 ```text
+TLS_AES_256_GCM_SHA384
+TLS_AES_128_GCM_SHA256
 TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
 TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
 TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+TLS_DHE_RSA_WITH_AES_128_GCM_SHA256
+...
 ```
 
-Sıra bozulmuşsa (ör. CBC/3DES/RC4 öne geçmişse) düzeltin. Üç yol var:
+RC4 / 3DES / EXPORT / NULL suite **yoktur**. Sıra bozulmuşsa (ör. CBC/3DES/RC4
+öne geçmişse) düzeltin. Üç yol var:
 
 **a) PowerShell ile (en hızlı, tek makine)** — **yönetici**:
 
 ```powershell
 # HTTP/2 uyumlu suite'leri en üste taşı (0 = en üst)
-Enable-TlsCipherSuite -Name 'TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384' -Position 0
-Enable-TlsCipherSuite -Name 'TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256' -Position 1
-Enable-TlsCipherSuite -Name 'TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384'   -Position 2
-Enable-TlsCipherSuite -Name 'TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256'   -Position 3
-Get-TlsCipherSuite | Select-Object -First 8 Name
+Enable-TlsCipherSuite -Name 'TLS_AES_256_GCM_SHA384'                  -Position 0
+Enable-TlsCipherSuite -Name 'TLS_AES_128_GCM_SHA256'                  -Position 1
+Enable-TlsCipherSuite -Name 'TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384' -Position 2
+Enable-TlsCipherSuite -Name 'TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256' -Position 3
+Enable-TlsCipherSuite -Name 'TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384'   -Position 4
+Enable-TlsCipherSuite -Name 'TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256'   -Position 5
 ```
 
 `Enable-TlsCipherSuite` dokümanı "yeniden başlatma gerekmez" der; ancak
@@ -171,7 +204,8 @@ builder.WebHost.ConfigureKestrel(options =>
 		listen.Protocols = HttpProtocols.Http2;   // gRPC için zorunlu
 		listen.UseHttps(httpsOptions =>
 		{
-			httpsOptions.SslProtocols = SslProtocols.Tls12; // Server 2016'da TLS 1.3 yok
+			// Server 2022: TLS 1.2 + TLS 1.3
+			httpsOptions.SslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13;
 			httpsOptions.ServerCertificate = LoadCertificate(config);
 		});
 	});
@@ -189,7 +223,7 @@ builder.WebHost.ConfigureKestrel(options =>
 builder.Services.Configure<KestrelServerOptions>(o => { /* portlar */ });
 builder.Services.Configure<HttpsConnectionAdapterOptions>(o =>
 {
-	o.SslProtocols = SslProtocols.Tls12;
+	o.SslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13;
 	o.ClientCertificateMode = ClientCertificateMode.NoCertificate;
 });
 ```
@@ -210,7 +244,7 @@ Beklenen çıktı satırları:
 
 ```text
 * ALPN: server accepted h2
-* SSL connection using TLSv1.2 / ECDHE-RSA-AES256-GCM-SHA384
+* SSL connection using TLSv1.3 / TLS_AES_256_GCM_SHA384
 * using HTTP/2
 ```
 
@@ -220,9 +254,9 @@ Beklenen çıktı satırları:
 **c) Gerçek gRPC çağrısı:** `Backgammon.TestClient` ile
 `dotnet run --project src/Backgammon.TestClient -- --scenario smoke`.
 
-### 2.6 Gerçek Windows Server 2016 üzerinde yapılan doğrulama (kanıt)
+### 2.6 Gerçek Windows Server 2022 üzerinde yapılan doğrulama (kanıt)
 
-> Bu bölümdeki tüm çıktılar **gerçek bir Windows Server 2016 Datacenter**
+> Bu bölümdeki tüm çıktılar **gerçek bir Windows Server 2022 Datacenter**
 > makinesinde çalıştırılmıştır (hedef canlı sunucu; IP adresi güvenlik nedeniyle
 > bu depoya yazılmamıştır, özel işletim kaydında tutulur). Tahmin veya simülasyon
 > yoktur.
@@ -230,122 +264,115 @@ Beklenen çıktı satırları:
 **Ortam (ölçülen):**
 
 ```text
-ProductName : Microsoft Windows Server 2016 Datacenter
-Version     : 10.0.14393   Build: 14393   64 bit
+ProductName : Microsoft Windows Server 2022 Datacenter
+Version     : 10.0.20348   Build: 20348   64 bit
+Hostname    : WIN-3B7VHG8DSJL
 RAM         : 4 GB
-PowerShell  : 5.1.14393.3471
-.NET        : Microsoft.AspNetCore.App 10.0.0 / Microsoft.NETCore.App 10.0.0
-			  (SDK kurulu değil — yalnızca runtime)
+.NET        : Microsoft.AspNetCore.App 8.0.34 / 10.0.15
+              Microsoft.NETCore.App 8.0.34 / 10.0.15  (SDK kurulu değil)
 IIS         : W3SVC Running (80/443 dolu, bkz. §2.8)
 ```
 
-**.NET 10'un bu işletim sisteminde gerçekten çalıştığının kanıtı:** aşağıdaki
-probe uygulaması `net10.0` olarak yayınlandı ve bu makinede **10.0.0 runtime**
-üzerinde çalıştı (roll-forward başarılı).
-
 **Probe uygulaması:** `Microsoft.NET.Sdk.Web`, `net10.0`, Kestrel
-`ListenAnyIP(5443, HttpProtocols.Http1AndHttp2 + UseHttps)`,
-`AddMagicOnion()` + `MapMagicOnionService()`, MagicOnion **7.11.0**,
-MessagePack **3.1.12**. İstemci tarafı `GrpcChannel` + `MagicOnionClient.Create`.
-Sertifika: kod içinde üretilen self-signed (yalnızca taşıma kanıtı için; canlıda
-§3.2'deki gerçek sertifika kullanılır).
+`ListenAnyIP(5001, HttpProtocols.Http2 + UseHttps)` ve
+`ListenAnyIP(5002, HttpProtocols.Http1)`, `AddMagicOnion()` +
+`MapMagicOnionService()`, MagicOnion **7.11.0**, MessagePack **3.1.12**.
+İstemci tarafı `GrpcChannel` + `MagicOnionClient.Create`.
+Sertifika: **gerçek Let's Encrypt `CN=api.koseli.com.tr`** (WebHosting store,
+thumbprint `A4E8E2CE…`), Kestrel'e **store thumbprint** ile verildi (özel anahtar
+non-exportable olduğu için PFX'e aktarılmadı — bkz. §3.2 notu).
 
 **a) Sunucu makinesinin kendisinden (loopback) — tam çıktı:**
 
 ```text
 --- SERVER STDOUT ---
-info: Microsoft.Hosting.Lifetime[14] Now listening on: https://[::]:5443
-SERVER_READY port=5443 certThumbprint=6E3FF8D9DBC9214697FCC7B76306DCC18C968D61
+info: Microsoft.Hosting.Lifetime[14] Now listening on: https://[::]:5001
+info: Microsoft.Hosting.Lifetime[14] Now listening on: http://[::]:5002
 info: Microsoft.Hosting.Lifetime[0] Application started. Press Ctrl+C to shut down.
-info: Microsoft.Hosting.Lifetime[0] Hosting environment: Production
---- CLIENT (loopback on Server 2016) ---
-=== CLIENT -> 127.0.0.1:5443 ===
-[1] ALPN negotiated : h2
-[1] TLS protocol    : Tls12
-[1] Cipher suite    : TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
-[1] RESULT          : PASS
-[2] HTTP status     : 200 OK
-[2] HTTP version    : 2.0
-[2] /info body      : {"protocol":"HTTP/2","scheme":"https","tlsProtocol":"Tls12",
-					   "negotiatedCipherSuite":"TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"}
-[2] RESULT          : PASS
-[3] gRPC reply      : pong:stage0|http=HTTP/2|tls=Tls12|cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
-[3] RESULT          : PASS
-=== OVERALL: PASS ===
+--- CLIENT (loopback on Server 2022) ---
+RESULT=PASS
+URL=https://127.0.0.1:5001
+ECHO=hello-from-WIN-3B7VHG8DSJL
+HTTP_PROTOCOL=HTTP/2
+TLS_VERSION=Tls13
+SERVER_OS=Microsoft Windows 10.0.20348
 ```
 
-**b) Geliştirme makinesinden internet üzerinden (gerçek ağ yolu) — tam çıktı:**
+**b) Sunucu makinesinden gerçek alan adı ile (tam zincir doğrulama):**
 
 ```text
-=== CLIENT -> <SUNUCU_IP>:5443 ===
-[1] ALPN negotiated : h2
-[1] TLS protocol    : Tls12
-[1] Cipher suite    : TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
-[1] RESULT          : PASS
-[2] HTTP status     : 200 OK
-[2] HTTP version    : 2.0
-[2] /info body      : {"protocol":"HTTP/2","scheme":"https","tlsProtocol":"Tls12",
-					   "negotiatedCipherSuite":"TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"}
-[2] RESULT          : PASS
-[3] gRPC reply      : pong:stage0|http=HTTP/2|tls=Tls12|cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
-[3] RESULT          : PASS
-=== OVERALL: PASS ===
+RESULT=PASS
+URL=https://api.koseli.com.tr:5001
+ECHO=hello-from-WIN-3B7VHG8DSJL
+HTTP_PROTOCOL=HTTP/2
+TLS_VERSION=Tls13
+SERVER_OS=Microsoft Windows 10.0.20348
 ```
 
-`[3]` satırındaki `http=HTTP/2` değeri **sunucu tarafında**
-`HttpContext.Request.Protocol` üzerinden okunup yanıtla geri gönderilmiştir; yani
-protokol sürümü sunucu tarafından da doğrulanmıştır.
-
-**c) Cleartext HTTP/2 (h2c) — geliştirme modu kanıtı:**
+**c) Geliştirme makinesinden internet üzerinden (gerçek ağ yolu):**
 
 ```text
-SERVER_READY h2c port=5444
-=== CLIENT (h2c) -> <SUNUCU_IP>:5444 ===
-[h2c] gRPC reply    : pong:h2c|http=HTTP/2|tls=|cipher=
-[h2c] RESULT        : PASS
+RESULT=PASS
+URL=https://api.koseli.com.tr:5001
+ECHO=hello-from-DESKTOP-2T0QNN5
+HTTP_PROTOCOL=HTTP/2
+TLS_VERSION=Tls12
+SERVER_OS=Microsoft Windows 10.0.20348
 ```
 
-**d) Varsayılan cipher suite sırası (ölçülen, ilk 6):**
+> **Neden internet testinde `Tls12`?** Bu bir **istemci tarafı** kısıtıdır:
+> geliştirme makinesi Windows 10 (19045) Schannel'i TLS 1.3 istemcisi olarak
+> desteklemez. Sunucu TLS 1.3'ü sunmaktadır — loopback kanıtı (`Tls13`) bunu
+> doğrular. Android/IL2CPP istemcisi TLS 1.3 kullanabilir.
+
+**d) Sunucu tarafı günlük (protokol sunucuda da doğrulandı):**
 
 ```text
-  0  TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
-  1  TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
-  2  TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
-  3  TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
-  4  TLS_DHE_RSA_WITH_AES_256_GCM_SHA384
-  5  TLS_DHE_RSA_WITH_AES_128_GCM_SHA256
+info: Microsoft.AspNetCore.Hosting.Diagnostics[1] Request starting HTTP/2 POST https://api.koseli.com.tr:5001/IProbeService/Ping - application/grpc -
+info: Microsoft.AspNetCore.Routing.EndpointMiddleware[0] Executing endpoint 'gRPC - /IProbeService/Ping'
+info: Microsoft.AspNetCore.Hosting.Diagnostics[2] Request finished HTTP/2 POST https://api.koseli.com.tr:5001/IProbeService/Ping - 200 - application/grpc 1.9278ms
 ```
 
-Toplam 38 suite. İlk 6'sı HTTP/2 uyumlu AEAD (GCM) suite'lerdir; bu nedenle
-**§2.3'teki cipher sıralaması bu makinede zorunlu değildir** (yine de önerilir,
-çünkü 22–37 arası zayıf suite'ler — RC4, NULL, 3DES — hâlâ etkindir).
+`HTTP_PROTOCOL` değeri **sunucu tarafında** `HttpContext.Request.Protocol`,
+`TLS_VERSION` ise `ITlsHandshakeFeature.Protocol` üzerinden okunup yanıtla geri
+gönderilmiştir; yani protokol ve TLS sürümü sunucu tarafından da doğrulanmıştır.
 
-**e) Schannel protokol kayıt anahtarları (ölçülen):**
+**e) Cipher suite politikası (ölçülen, toplam 26):**
 
 ```text
-SSL 2.0  Server  (anahtar yok -> varsayilan)
-SSL 3.0  Server  (anahtar yok -> varsayilan)
-TLS 1.0  Server  (anahtar yok -> varsayilan)
-TLS 1.1  Server  (anahtar yok -> varsayilan)
-TLS 1.2  Server  (anahtar yok -> varsayilan)
-TLS 1.3  Server  (anahtar yok -> varsayilan)
+  0  TLS_AES_256_GCM_SHA384
+  1  TLS_AES_128_GCM_SHA256
+  2  TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+  3  TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+  4  TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+  5  TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+  6  TLS_DHE_RSA_WITH_AES_128_GCM_SHA256
 ```
 
-**f) TLS sürüm kabul testi (ölçülen — ÖNEMLİ BULGU):**
+RC4 / 3DES / EXPORT / NULL suite **yoktur**; ilk 6'sı HTTP/2 uyumlu AEAD'dir.
+
+**f) TLS sürüm kabul testi (internetten, IIS 443, gerçek CA sertifikaları):**
 
 ```text
-Tls        KABUL  -> Tls   / Aes256 256bit
-Tls11      KABUL  -> Tls11 / Aes256 256bit
-Tls12      KABUL  -> Tls12 / Aes256 256bit
+curl --tlsv1.2 --tls-max 1.2 https://api.koseli.com.tr/weatherforecast
+  -> http_version=1.1 ssl_verify=0 code=200
+curl --tlsv1.1 --tls-max 1.1 ...
+  -> Recv failure: Connection was reset        (KAPALI)
+curl --tlsv1.0 --tls-max 1.0 ...
+  -> Recv failure: Connection was reset        (KAPALI)
 ```
 
-> **BULGU:** Windows Server 2016 varsayılan yapılandırmasında **TLS 1.0 ve
-> TLS 1.1 hâlâ kabul edilmektedir**. HTTP/2 için bu bir engel değildir (HTTP/2
-> TLS 1.2+ ile çalışır), ancak **güvenlik açığıdır** ve canlıya çıkmadan önce
-> §2.2'deki kayıt anahtarları uygulanmalıdır. Bu değişiklik **yeniden başlatma
-> gerektirir**; canlı sunucuda onay alınmadan uygulanmamıştır.
+**g) Tüm siteler internetten (gerçek CA sertifikaları):**
 
-**Sonuç:** Windows Server 2016 üzerinde **HTTP/2 over TLS, ALPN `h2`, TLS 1.2 ve
+```text
+https://koseli.com.tr/                     -> 200  ssl_verify=0
+https://www.koseli.com.tr/                 -> 200  ssl_verify=0
+https://posta.koseli.com.tr/               -> 302  ssl_verify=0
+https://adminposta.koseli.com.tr/          -> 302  ssl_verify=0
+https://api.koseli.com.tr/weatherforecast  -> 200  ssl_verify=0
+```
+
+**Sonuç:** Windows Server 2022 üzerinde **HTTP/2 over TLS, ALPN `h2`, TLS 1.3 ve
 HTTP/2 uyumlu cipher suite ile gerçek MagicOnion gRPC çağrısı başarılıdır** —
 hem loopback hem internet üzerinden. **Plan B'ye (bkz. §10) gerek yoktur.**
 
@@ -353,14 +380,14 @@ hem loopback hem internet üzerinden. **Plan B'ye (bkz. §10) gerek yoktur.**
 
 | Adım | Durum | Neden | Etki |
 | --- | --- | --- | --- |
-| §2.1 OS sürümü doğrulama | ✅ Uygulandı | — | — |
-| §2.2 TLS 1.2 etkin | ✅ Zaten etkin (varsayılan) | Kayıt anahtarı yok = varsayılan etkin | — |
-| §2.2 TLS 1.0/1.1 kapatma | ⛔ Uygulanmadı | **Yeniden başlatma gerektirir**; makine canlı üretim siteleri barındırıyor, onay alınmadı | **Yüksek** — canlıya çıkmadan önce yapılmalı |
-| §2.3 cipher sırası | ⛔ Uygulanmadı | Varsayılan sıra zaten HTTP/2 uyumlu; zayıf suite temizliği için önerilir | Orta |
-| §2.3(b) GPO cipher sırası | ⛔ Uygulanmadı | Makine WORKGROUP'ta, domain GPO yok | Düşük — yerel `Enable-TlsCipherSuite` yeterli |
-| Schannel EventLogging | ⛔ Uygulanmadı | Yalnızca tanılama amaçlı, yeniden başlatma gerektirir | Yok |
-| TLS 1.3 doğrulaması | ➖ Kapsam dışı | Server 2016 TLS 1.3 desteklemez (Win11/Server 2022+) | Yok — tasarım TLS 1.2'ye sabit |
-| Gerçek CA sertifikası | ⛔ Uygulanmadı | Makinede yalnızca self-signed `CN=<IP>` sertifikası var | **Yüksek** — canlıda §3.2 gerekli |
+| §2.1 OS sürümü doğrulama | ✅ Uygulandı | Build 20348 | — |
+| §2.2 TLS 1.2/1.3 etkin | ✅ Uygulandı | Kayıt anahtarları `Enabled=1` | — |
+| §2.2 TLS 1.0/1.1 kapatma | ✅ **Uygulandı** | `Enabled=0, DisabledByDefault=1`; internetten doğrulandı | — |
+| §2.3 cipher sırası | ✅ Uygulandı | 6 zayıf cipher devre dışı, 26 suite kaldı, TLS 1.3 başta | — |
+| §2.3(b) GPO cipher sırası | ➖ Kapsam dışı | Makine WORKGROUP'ta, domain GPO yok | Yok — yerel politika yeterli |
+| Schannel EventLogging | ➖ Kapsam dışı | Yalnızca tanılama amaçlı | Yok |
+| TLS 1.3 doğrulaması | ✅ Uygulandı | Loopback'te `Tls13` müzakere edildi | — |
+| Gerçek CA sertifikası | ✅ Uygulandı | 4 adet Let's Encrypt sertifikası bağlı, `ssl_verify=0` | — |
 
 Tahminle ilerlenmedi; uygulanamayan/uygulanmayan her adım yukarıda gerekçesiyle
 listelendi.
@@ -372,10 +399,13 @@ sunucusudur**. Üzerinde şunlar çalışıyor:
 
 ```text
 IIS siteleri : MailEnable WebMail, MailEnable WebAdmin,
-			   koseli, koseliapi, korsanski
+               koseli, koseliapi, korsanski
 80/443       : birden fazla site binding'i (posta./adminposta./koseli.com.tr/
-			   www.koseli.com.tr/korsanski.koseli.com.tr)
-Sertifika    : yalnızca CN=<IP> self-signed (2030-11-01'e kadar)
+               www.koseli.com.tr/api./korsanski.koseli.com.tr)
+Sertifika    : 4 adet Let's Encrypt (koseli, posta, adminposta, api)
+SQL Server   : 2022 Developer (MSSQLSERVER)
+Mail         : MailEnable 10.62 (25/110/143/465/993/995)
+Node.js      : tmdb-embed-api (NSSM servisi, port 8787)
 Zaman dilimi : Turkey Standard Time
 ```
 
@@ -386,14 +416,12 @@ Zaman dilimi : Turkey Standard Time
    çalışmalı ve önüne bir ters vekil konmalı ya da ayrı bir IP/alt alan adı
    ayrılmalıdır.
 2. **Ortak makine riski:** Oyun sunucusu bu makinede çalışacaksa, bir çökme veya
-   bellek baskısı (4 GB RAM) mevcut web/mail sitelerini etkiler. Ayrı makine
+   bellek baskısı (4 GB RAM) mevcut web/mail/SQL hizmetlerini etkiler. Ayrı makine
    veya en azından kaynak limitleri (`Windows Service` + bellek sınırı) önerilir.
-3. **Yeniden başlatma penceresi:** TLS 1.0/1.1 kapatma gibi değişiklikler
-   yeniden başlatma gerektirir; bu, canlı siteler için planlı bakım penceresi
-   demektir.
-4. **Sertifika:** Canlı TLS için gerçek bir CA sertifikası (Let's Encrypt veya
-   ticari) alınmalıdır; mevcut self-signed sertifika Android istemcide
-   reddedilir.
+3. **Yeniden başlatma penceresi:** TLS/cipher değişiklikleri yeniden başlatma
+   gerektirir; bu, canlı siteler için planlı bakım penceresi demektir.
+4. **Sertifika:** ✅ Gerçek CA sertifikaları bağlı ve otomatik yenilenecek
+   (win-acme, görev `\win-acme renew`).
 
 ---
 
@@ -433,6 +461,23 @@ Unity istemcisi `YetAnotherHttpHandler` **OS sertifika deposunu kullanmaz**
    ```
 5. Sertifikayı yapılandırmaya bağla (ortam değişkeni, §5).
 6. Servisi yeniden başlat: `Restart-Service BackgammonServer`.
+
+> **Önemli — non-exportable özel anahtar.** `win-acme` ile alınan sertifikaların
+> özel anahtarı varsayılan olarak **non-exportable**'dır; `Export-PfxCertificate`
+> "Cannot export non-exportable private key" hatası verir. Bu durumda PFX üretmek
+> yerine Kestrel'e **sertifika deposu + thumbprint** verin:
+>
+> ```csharp
+> using var store = new X509Store(StoreName.WebHosting, StoreLocation.LocalMachine);
+> store.Open(OpenFlags.ReadOnly);
+> var cert = store.Certificates
+>     .Find(X509FindType.FindByThumbprint, thumbprint, validOnly: false)
+>     .Single();
+> ```
+>
+> Yapılandırma: `Kestrel:Certificates:Default:StoreName=WebHosting`,
+> `StoreLocation=LocalMachine`, `Thumbprint=<thumbprint>`. Bu yöntem bu makinede
+> doğrulanmıştır (§2.6).
 
 ### 3.3 Yenileme
 
@@ -695,8 +740,9 @@ yalnızca TLS'i başka bir yığına taşır. nginx/Caddy bu durumda işe yarar.
 - sertifika yolu/izni,
 - yedekleme betiği (SQLite yolu).
 
-**Öneri:** (b) — özellikle **Server 2022/2025**. ADR-010'daki 2027-01-13 EOL
-riski de böylece kapanır.
+**Öneri:** (b) — özellikle **Server 2025**. Server 2022'nin genişletilmiş desteği
+**14 Ekim 2031**'de bitiyor; o tarihe kadar Server 2025/2028'e geçiş planlanmalıdır
+(ADR-010, ADR-018).
 
 ### (c) gRPC dışı taşıma (WebSocket)
 
@@ -714,10 +760,10 @@ riski de böylece kapanır.
 
 ```text
 TLS/HTTP2 çalışıyor mu?
-├─ Evet → mevcut plan (Kestrel + TLS 1.2 + ALPN)
+├─ Evet → mevcut plan (Kestrel + TLS 1.2/1.3 + ALPN)   ← BU MAKİNEDE GEÇERLİ
 └─ Hayır
    ├─ Sorun cipher/ALPN yapılandırması mı? → §2.2–2.3 düzelt
-   ├─ Sorun Server 2016/Schannel mi? → (b) Server 2022/2025 veya Linux  ← ÖNERİ
+   ├─ Sorun Schannel/OS sürümü mü? → (b) Server 2025 veya Linux
    ├─ OS değiştirilemiyor mu? → (a) nginx/Caddy ile TLS sonlandırma
    └─ Hiçbiri olmuyor mu? → (c) WebSocket (son çare)
 ```

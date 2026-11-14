@@ -30,7 +30,7 @@ Bu aşamada **Unity projesine ve mevcut tavla oyununa dokunulmaz**. Aynı derlen
 4. **İstemciye güvenilmez.** Her mesaj boyut, hız, kimlik, yetki ve sürüm açısından
    sunucuda doğrulanır.
 5. **Sırlar repoda yok.** `user-secrets` / ortam değişkeni; `.gitignore`; örnek şablon.
-6. **Docker yok.** Windows + PowerShell. Canlı: Windows Server 2016, Kestrel Windows
+6. **Docker yok.** Windows + PowerShell. Canlı: **Windows Server 2022**, Kestrel Windows
    Service olarak (IIS değil).
 7. **TLS canlıda zorunlu.** Android düz HTTP/2'ye (cleartext) izin vermez. Geliştirmede
    h2c yapılandırmayla açılabilir.
@@ -212,7 +212,8 @@ flowchart TB
 ### 5.2 Neden Kestrel + Windows Service?
 
 - IIS/HTTP.sys, gRPC ve HTTP/2 için ek yapılandırma ve TLS bağlama gerektirir; ayrıca
-  Windows Server 2016'da HTTP/2 over TLS için HTTP.sys ayarları ayrı bir risk yüzeyidir.
+  HTTP.sys gRPC'yi (HTTP/2 trailer) desteklemez — bu yüzden IIS arkasında gRPC
+  çalıştırmak ters vekil gerektirir.
 - Kestrel, .NET 10 ile birlikte gelir; HTTP/2 + TLS + ALPN desteği yerleşiktir.
 - Windows Service, sunucu açılışında otomatik başlar; `sc.exe failure` ile çökme sonrası
   otomatik yeniden başlatma yapılandırılır.
@@ -535,9 +536,9 @@ Aşama 1 mimarisi aşağıdakileri kırmadan karşılar:
 
 | # | Risk / soru | Etki | Öneri |
 | --- | --- | --- | --- |
-| R1 | Windows Server 2016 genişletilmiş destek **13.01.2027**'de bitiyor | Canlı güvenlik yaması yok | 2027 öncesi Server 2022/2025 veya Linux'a geçiş planı; ESU bütçesi |
-| R2 | Server 2016'da TLS 1.3 yok | Gelecekte cipher uyumu | TLS 1.2 + ECDHE/AES-GCM yeterli; TLS 1.3'e geçiş OS yükseltmesiyle |
-| R3 | ~~Bu makine Server 2016 değil ve yönetici değil~~ → **ÇÖZÜLDÜ**: gerçek Windows Server 2016 Datacenter (build 14393) üzerinde uçtan uca doğrulandı | Yok | Kanıt: `RUNBOOK.md` §2.6, `DECISIONS.md` ADR-011 |
+| R1 | ~~Windows Server 2016 genişletilmiş destek 13.01.2027'de bitiyor~~ → **ÇÖZÜLDÜ**: platform **Windows Server 2022**'ye taşındı (genişletilmiş destek **14.10.2031**) | 2031 sonrası canlı güvenlik yaması yok | 2031 öncesi Server 2025/2028 veya Linux'a geçiş planı. `DECISIONS.md` ADR-010, ADR-018 |
+| R2 | ~~Server 2016'da TLS 1.3 yok~~ → **ÇÖZÜLDÜ**: Server 2022'de TLS 1.3 mevcut ve doğrulamada müzakere edildi | Yok | `RUNBOOK.md` §2.6 |
+| R3 | ~~Bu makine Server 2016 değil ve yönetici değil~~ → **ÇÖZÜLDÜ**: gerçek Windows Server 2022 Datacenter (build 20348) üzerinde uçtan uca doğrulandı | Yok | Kanıt: `RUNBOOK.md` §2.6, `DECISIONS.md` ADR-011 |
 | R4 | MagicOnion'da yerleşik oturum kurtarma yok | Yeniden bağlanma uygulama katmanında | Tasarım uygulandı; test edilecek |
 | R5 | Bot maçlarının rating'e etkisi | Puan çiftliği | Varsayılan: derecelendirmesiz; onay bekliyor |
 | R6 | Yeniden başlatmada maç devamı | Karmaşıklık | Varsayılan `Resume`; `AbortWithRatingPreserved` alternatifi; onay bekliyor |
@@ -545,17 +546,22 @@ Aşama 1 mimarisi aşağıdakileri kırmadan karşılar:
 | R8 | Android cleartext yasağı | Geliştirme zorluğu | Geliştirmede TLS + dev cert veya geçici `network_security_config`; canlıda TLS |
 | R9 | Unity 2022.3 C# 9 sınırı | Paylaşılan kodda C# 10+ kullanılamaz | `LangVersion=9.0`; mimari test |
 | R10 | `Enable-TlsCipherSuite` yeniden başlatma gereksinimi dokümanlarda çelişkili | Bakım penceresi | Yeniden başlatma önerilir; `RUNBOOK.md`'de not |
-| R11 | **Canlı sunucu paylaşımlı**: IIS 80/443'ü kullanıyor (MailEnable + 5 site), 4 GB RAM, yalnızca self-signed sertifika | Kestrel 80/443'ü alamaz; bellek baskısı mevcut siteleri düşürebilir | Ayrı port (5001/5002) + ters vekil veya ayrı makine; gerçek CA sertifikası. `DECISIONS.md` ADR-017, `RUNBOOK.md` §2.8 |
-| R12 | **TLS 1.0/1.1 canlıda hâlâ açık** (ölçüldü) | Güvenlik açığı (HTTP/2 için engel değil) | `RUNBOOK.md` §2.2 kayıt anahtarları + yeniden başlatma; onay bekliyor |
+| R11 | **Canlı sunucu paylaşımlı**: IIS 80/443'ü kullanıyor (MailEnable + 5 site), SQL Server 2022, Node.js, 4 GB RAM | Kestrel 80/443'ü alamaz; bellek baskısı mevcut siteleri düşürebilir | Ayrı port (5001/5002) + ters vekil veya ayrı makine. `DECISIONS.md` ADR-017, `RUNBOOK.md` §2.8 |
+| R12 | ~~TLS 1.0/1.1 canlıda hâlâ açık~~ → **ÇÖZÜLDÜ**: TLS 1.0/1.1 kapatıldı, internetten doğrulandı (bağlantı sıfırlanıyor) | Yok | `RUNBOOK.md` §2.2, §2.6(f) |
+| R13 | **DNS tek nokta arızası**: sunucu kendi yetkili ad sunucusu (`ns1`/`ns2.koseli.com.tr` → aynı IP) | DNS düşerse alan adı çözümlenemez | İkincil NS (farklı IP/sağlayıcı) ekle. `DECISIONS.md` ADR-019 |
+| R14 | **Otomatik yedek yok**, tek disk | Veri kaybı | `RUNBOOK.md` §6 yedekleme betiği + ikinci disk/uzak depo |
+| R15 | **WinRM 5985 (HTTP)** internete açık | Yetkisiz erişim denemeleri | Kısıtla (IP allowlist) veya HTTPS/5986'ya al. `DECISIONS.md` ADR-019 |
 
 ## 17. Kaynaklar
 
 - .NET 10 supported OS: <https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md>
 - .NET support policy: <https://dotnet.microsoft.com/platform/support/policy/dotnet-core>
 - Windows Server 2016 lifecycle: <https://learn.microsoft.com/lifecycle/products/windows-server-2016>
+- Windows Server 2022 lifecycle: <https://learn.microsoft.com/lifecycle/products/windows-server-2022>
 - Kestrel HTTP/2: <https://learn.microsoft.com/aspnet/core/fundamentals/servers/kestrel/http2>
 - Windows TLS registry settings: <https://learn.microsoft.com/windows-server/security/tls/tls-registry-settings>
 - Windows 10/Server 2016 cipher suites: <https://learn.microsoft.com/windows/win32/secauthn/tls-cipher-suites-in-windows-10-v1607>
+- TLS cipher suites in Windows 11 / Server 2022: <https://learn.microsoft.com/windows/win32/secauthn/tls-cipher-suites-in-windows-11>
 - MagicOnion StreamingHub fundamentals: <https://cysharp.github.io/MagicOnion/streaminghub/fundamentals>
 - MagicOnion Unity: <https://cysharp.github.io/MagicOnion/installation/unity>
 - MagicOnion source generator: <https://cysharp.github.io/MagicOnion/source-generator/client>
