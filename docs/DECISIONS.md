@@ -420,9 +420,10 @@ davranıştır ve MessagePack pininin nedenidir.
 
 ## ADR-017 — Canlı sunucu paylaşımlıdır; Kestrel 80/443 kullanamaz
 
-> **Güncellendi (2026-11-14, Server 2022).** Sunucu yeniden kuruldu; artık
-> **gerçek Let's Encrypt sertifikaları** var ve TLS 1.0/1.1 kapalı. Paylaşımlı
-> barındırma ve port topolojisi kararı **değişmedi**.
+> **Güncellendi (2026-11-14, akşam) — KARAR KESİNLEŞTİ.** Kullanıcı oyun
+> sunucusunun **bu paylaşımlı canlı makinede** çalışacağını onayladı. Ayrıca
+> resmi Microsoft dokümanı okundu ve **önceki sürümdeki "IIS ARR ters vekil"
+> önerisinin gRPC'yi bozduğu** tespit edilerek düzeltildi (aşağıya bakın).
 
 **Bağlam.** Hedef canlı sunucu boş bir staging makinesi değil, **çalışan bir
 üretim sunucusu**: IIS üzerinde MailEnable WebMail/WebAdmin ve `koseli`,
@@ -430,27 +431,59 @@ davranıştır ve MessagePack pininin nedenidir.
 4 GB RAM; makine WORKGROUP'ta. (Server 2022 kurulumundan sonra da aynı site
 envanteri geri yüklendi.)
 
+**Resmi doküman bulgusu (2026-11-14).** `learn.microsoft.com/aspnet/core/host-and-deploy/iis/protocols`
+şunu söyler:
+
+> "When hosting **out-of-process**: Public-facing edge server connections use
+> HTTP/2, but the **reverse proxy connection to the Kestrel server uses
+> HTTP/1.1**."
+
+> "Requirements to run gRPC on IIS: **In-process hosting**; **Windows 11 Build
+> 22000 or later, Windows Server 2022 Build 20348 or later**; TLS 1.2 or later."
+
+Sonuçlar:
+- **IIS ARR / out-of-process ters vekil gRPC'yi KIRAR** — arka uç HTTP/1.1'e
+  düşer, HTTP/2 trailer'ları ve reset frame'leri kaybolur. Bu yüzden ADR-017'nin
+  ilk sürümündeki "ARR ile TLS sonlandırma" önerisi **geçersizdir**.
+- Buna karşılık **IIS in-process barındırma** bu makinede (build **20348**)
+  gRPC'yi resmen destekler. Yani IIS üzerinden 443'te gRPC vermek **mümkündür**.
+
 **Karar.**
-1. Kestrel **80/443 portlarını kullanmaz**. Oyun sunucusu varsayılan olarak
-   **5001 (gRPC/HTTP2)** ve **5002 (health/HTTP1)** portlarında çalışır.
-2. Canlıda istemcilerin `https://<alan-adı>:5001` gibi bir porta doğrudan
-   bağlanması istenmez. Önerilen topoloji: oyun için ayrı bir alt alan adı
-   (ör. `game.koseli.com.tr`) ve **IIS ARR / YARP ters vekil** ile TLS
-   sonlandırma; ters vekil HTTP/2'yi uçtan uca korumalıdır (bkz. RUNBOOK §10a).
-3. Oyun sunucusu bu makinede çalıştırılacaksa **ayrı bir Windows Service**
-   olarak, kaynak limitleriyle çalıştırılır ve mevcut sitelerle çakışmayacak
-   şekilde izlenir. Tercih edilen: ayrı makine.
-4. Canlı TLS için **gerçek CA sertifikası** zorunludur. Bu koşul artık
-   **karşılanmıştır**: `koseli.com.tr`, `posta.`, `adminposta.`, `api.`
-   alan adları için Let's Encrypt sertifikaları bağlı ve internetten
-   `ssl_verify=0` ile doğrulanıyor (ADR-011, ADR-019).
+1. **Birincil topoloji: Kestrel, Windows Service olarak, kendi portlarında.**
+   - `5001` — h2c (cleartext HTTP/2), **yalnızca Development**.
+   - `5002` — TLS (HTTP/2 + HTTP/1.1), **Production**.
+   - İstemci doğrudan `https://game.koseli.com.tr:5002` adresine bağlanır.
+   - Gerekçe: kullanıcının değişmez kısıtı "IIS yerine Kestrel'i Windows Service
+     olarak (`UseWindowsService`) çalıştır". IIS'e bağımlılık yok, IIS geri
+     dönüşümü/ayar değişikliği oyun sunucusunu etkilemez, port izolasyonu
+     sayesinde mevcut sitelerle çakışma riski sıfır.
+2. **Ters vekil KULLANILMAZ.** IIS ARR gRPC'yi bozar (yukarıdaki resmi alıntı).
+   YARP teorik olarak HTTP/2'yi uçtan uca koruyabilir ama ayrı bir süreç + ayrı
+   port gerektirdiği için burada fayda sağlamaz; eklenmez.
+3. **Yedek topoloji (Plan B): IIS in-process barındırma.** 443'te SNI
+   `game.koseli.com.tr` ile, `hostingModel="inprocess"` ve
+   `AspNetCoreModuleV2`. Bu makinede resmen destekleniyor. Yalnızca 5002
+   portunun açılması istenmezse veya kurumsal politika standart portu zorunlu
+   kılıyorsa kullanılır. **Out-of-process'e asla düşülmez.**
+4. **TLS zorunlu (Production).** `game.koseli.com.tr` için ayrı Let's Encrypt
+   sertifikası alınır (win-acme, mevcut 5 yenileme yapılandırmasına 6. olarak
+   eklenir) ve Kestrel'e PFX olarak bağlanır. Sertifika IIS'e bağlanmaz.
+5. **Kaynak limitleri.** Oyun sunucusu ayrı bir Windows Service olarak çalışır;
+   bellek/CPU izleme ve `sc.exe failure` yeniden başlatma politikası uygulanır
+   (RUNBOOK §4). 4 GB RAM nedeniyle eşzamanlı maç sayısı için üst sınır
+   yapılandırılabilir olacak.
+6. **Güvenlik duvarı.** Yalnızca `5002/TCP` dışarı açılır
+   (`BG-GameServer-5002`); `5001` **hiçbir zaman** dışarı açılmaz.
 
 **Gerekçe.** HTTP.sys 80/443'ü tek başına sahiplenir; Kestrel aynı portu
-bağlayamaz (`AddressInUseException`). Ayrıca 4 GB RAM'de oyun sunucusu + mail +
-web siteleri birlikte çalıştığında bellek baskısı mevcut hizmetleri düşürebilir.
+bağlayamaz (`AddressInUseException`). Ayrı port, paylaşımlı makinede tek
+çakışmasız ve IIS'ten bağımsız çözümdür. Ayrıca 4 GB RAM'de oyun sunucusu +
+mail + web siteleri birlikte çalıştığında bellek baskısı mevcut hizmetleri
+düşürebilir; bu yüzden limitler ve izleme zorunludur.
 
-**Sonuç.** Aşama 1'de port/alan adı topolojisi ve ters vekil kararı netleştirilmeli.
-Bu ADR, RUNBOOK §2 ve §10a ile birlikte okunmalıdır.
+**Sonuç.** Aşama 1'de `game.koseli.com.tr` A kaydı, 6. sertifika ve
+`BG-GameServer-5002` güvenlik duvarı kuralı eklenecek. Bu ADR, RUNBOOK §2,
+§4 ve §10a ile birlikte okunmalıdır.
 
 ---
 
@@ -566,3 +599,31 @@ lisans durumu gözden geçirilmelidir.
 - **Domain bitişi 13.09.2027:** otomatik yenileme yok; takvim uyarısı gerekli.
 
 Ayrıntılı geri yükleme raporu: `server-migration/04-RESTORE-REPORT.md` (repo dışı).
+
+---
+
+## ADR-020 — Bakım penceresi
+
+**Bağlam.** TLS/cipher değişiklikleri, Windows güncellemeleri ve yeniden
+başlatma gerektiren işlemler için bir pencere gerekiyor. Kullanıcı
+(2026-11-14) "hizmette olan siteler çok aktif kullanılmıyor, penceriyi sen
+belirle" dedi.
+
+**Karar.** Bakım penceresi **Pazar 04:00–06:00 (Türkiye saati, UTC+3)**.
+Gerekçe: hafta sonu sabahı en düşük trafik; MailEnable ve web siteleri için
+de en az etki. Yeniden başlatma gerektiren işler bu pencerede yapılır ve
+öncesinde `BG-DNS-ZoneBackup` + SQL yedeği alınır.
+
+**Pencere gerektirmeyen işler** (mesai içinde yapılabilir): IIS site/pool
+değişiklikleri, sertifika yenileme (win-acme), uygulama dağıtımı, DNS kayıt
+değişikliği, güvenlik duvarı kuralı ekleme.
+
+**Pencere gerektiren işler:** Windows Update + yeniden başlatma, TLS/cipher
+politikası (`Enable-TlsCipherSuite`, registry), SQL Server servis paketi,
+`.NET` runtime major sürüm kurulumu, DNS servisi yeniden başlatma (watchdog
+zaten otomatik yapıyor).
+
+**Sonuç.** RUNBOOK §11'de adım adım bakım penceresi prosedürü.
+
+---
+

@@ -940,7 +940,17 @@ New-ItemProperty -Path $k -Name 'EventLogging' -Value 1 -PropertyType DWord -For
 | **HAProxy** (`mode http` + `proto h2`) | ✅ Evet | Yüksek performans, TLS 1.3 | Karmaşık yapılandırma |
 | **Caddy** (otomatik TLS) | ✅ Evet | Otomatik sertifika | Windows'ta servis olarak çalıştırma ek iş |
 | **YARP** (Kestrel üzerinde) | ✅ Evet | .NET, aynı süreçte | TLS sorununu çözmez (aynı Schannel) |
-| **IIS + ARR** | ⚠️ Riskli — HTTP/2 genellikle sonlandırılır, arka uca HTTP/1.1 gider → gRPC kırılır | Windows'ta hazır | gRPC için uygun değil |
+| **IIS + ARR** (out-of-process) | ❌ **Hayır** — resmi doküman: "the reverse proxy connection to the Kestrel server uses **HTTP/1.1**" → gRPC kırılır | Windows'ta hazır | gRPC için **uygun değil** |
+| **IIS in-process** (`hostingModel="inprocess"`) | ✅ Evet — resmi doküman: gRPC için **in-process hosting** + **Windows Server 2022 build 20348+** + TLS 1.2+ | Standart 443, ek port gerekmez | IIS'e bağımlılık; `UseWindowsService` kısıtıyla çelişir |
+
+> **Resmi doğrulama (2026-11-14):**
+> `learn.microsoft.com/aspnet/core/host-and-deploy/iis/protocols` — "Requirements
+> to run gRPC on IIS: **In-process hosting**; **Windows 11 Build 22000 or later,
+> Windows Server 2022 Build 20348 or later**; TLS 1.2 or later." Bu makine
+> **build 20348**, yani IIS in-process gRPC **destekleniyor**. Buna karşılık
+> out-of-process (ARR) arka uca **HTTP/1.1** ile gider ve gRPC **çalışmaz**.
+> Bu yüzden ADR-017'de ters vekil seçeneği elendi; yedek plan **IIS in-process**
+> (ADR-017 karar 3).
 
 **Öneri:** TLS sorunu Schannel kaynaklıysa ters vekil **kök nedeni çözmez**;
 yalnızca TLS'i başka bir yığına taşır. nginx/Caddy bu durumda işe yarar.
@@ -985,3 +995,110 @@ TLS/HTTP2 çalışıyor mu?
    ├─ OS değiştirilemiyor mu? → (a) nginx/Caddy ile TLS sonlandırma
    └─ Hiçbiri olmuyor mu? → (c) WebSocket (son çare)
 ```
+
+---
+
+## 11. Bakım penceresi
+
+**Pencere: Pazar 04:00–06:00 (Türkiye saati, UTC+3).** Gerekçe ve kapsam
+`DECISIONS.md` ADR-020'de. Hizmetteki siteler yoğun kullanılmadığı için pencere
+kısa tutulabilir; yine de öncesinde yedek alınır.
+
+### 11.1 Pencere öncesi (Cuma veya Cumartesi)
+
+```powershell
+# 1) DNS zone yedeği (görev zaten günlük çalışıyor, elle de tetiklenebilir)
+Start-ScheduledTask -TaskName 'BG-DNS-ZoneBackup'
+Get-ScheduledTaskInfo -TaskName 'BG-DNS-ZoneBackup' | Select-Object LastRunTime,LastTaskResult
+
+# 2) SQL yedeği (tüm kullanıcı veritabanları)
+$stamp = Get-Date -Format 'yyyyMMdd-HHmm'
+$dir   = "C:\Backups\SQL\$stamp"
+New-Item -ItemType Directory -Path $dir -Force | Out-Null
+Invoke-Sqlcmd -ServerInstance '.' -Query @"
+DECLARE @n sysname, @s nvarchar(max);
+DECLARE c CURSOR FOR
+  SELECT name FROM sys.databases
+  WHERE database_id > 4 AND state_desc = 'ONLINE';
+OPEN c; FETCH NEXT FROM c INTO @n;
+WHILE @@FETCH_STATUS = 0 BEGIN
+  SET @s = N'BACKUP DATABASE [' + @n + N'] TO DISK = N''$dir\' + @n + N'.bak'' WITH INIT, COMPRESSION';
+  EXEC sp_executesql @s;
+  FETCH NEXT FROM c INTO @n;
+END
+CLOSE c; DEALLOCATE c;
+"@
+Get-ChildItem $dir | Select-Object Name,Length
+
+# 3) IIS yapılandırma yedeği
+& "$env:windir\system32\inetsrv\appcmd.exe" add backup "pre-maint-$stamp"
+
+# 4) MailEnable yapılandırma yedeği
+Compress-Archive -Path 'C:\Program Files (x86)\Mail Enable\Config' `
+                 -DestinationPath "C:\Backups\MailEnable\config-$stamp.zip" -Force
+```
+
+### 11.2 Pencere içinde
+
+1. Duyuru: oyun sunucusu varsa önce zarifçe durdur (aktif maçlar kaydedilir).
+2. Bakım işlemini yap (Windows Update, TLS/cipher, SQL SP, .NET runtime).
+3. Yeniden başlat.
+4. **Doğrulama** — hepsi geçmeden pencere kapatılmaz:
+
+```powershell
+# Servisler
+'DNS','W3SVC','MSSQLSERVER','MEMTAgent','BackgammonServer' | ForEach-Object {
+  $s = Get-Service $_ -ErrorAction SilentlyContinue
+  if($s){ '{0,-20} {1}' -f $_, $s.Status }
+}
+
+# TLS / HTTP2 (yerelden)
+curl.exe -sS -o NUL -w "koseli  : HTTP/%{http_version} %{http_code}\n" https://koseli.com.tr/
+curl.exe -sS -o NUL -w "www     : HTTP/%{http_version} %{http_code}\n" https://www.koseli.com.tr/
+curl.exe -sS -o NUL -w "api     : HTTP/%{http_version} %{http_code}\n" https://api.koseli.com.tr/weatherforecast
+
+# TLS 1.0/1.1 hâlâ kapalı mı (bağlantı sıfırlanmalı)
+curl.exe -sS --tlsv1.0 --tls-max 1.0 -o NUL https://koseli.com.tr/ ; "TLS1.0 exit=$LASTEXITCODE (0 olmamalı)"
+
+# DNS
+Resolve-DnsName koseli.com.tr -Type NS -Server 127.0.0.1 | Where-Object Type -eq NS | Select-Object NameHost
+Resolve-DnsName koseli.com.tr -Type MX -Server 127.0.0.1 | Where-Object Type -eq MX | Select-Object NameExchange
+
+# SQL
+Invoke-Sqlcmd -ServerInstance '.' -Query "SELECT name, state_desc FROM sys.databases"
+
+# Mail portları
+25,110,143,465,993,995 | ForEach-Object {
+  $t = Test-NetConnection -ComputerName 127.0.0.1 -Port $_ -InformationLevel Quiet -WarningAction SilentlyContinue
+  "port $_ : $t"
+}
+```
+
+5. **Dış doğrulama** (geliştirme makinesinden veya telefondan):
+   `koseli.com.tr`, `www`, `posta`, `api` → beklenen HTTP kodları; `korsanski`
+   → 503 (bilinen, uygulama seviyesi).
+
+### 11.3 Pencere sonrası
+
+```powershell
+# Sertifika yenileme sağlığı
+& 'C:\Program Files\win-acme\wacs.exe' --renew --force  # gerekmiyorsa atla
+Get-ChildItem Cert:\LocalMachine\WebHosting | Select-Object Subject,NotAfter
+
+# Zamanlanmış görevler
+Get-ScheduledTask -TaskName 'BG-*' | ForEach-Object {
+  $i = Get-ScheduledTaskInfo -TaskName $_.TaskName
+  '{0,-24} last={1} result={2}' -f $_.TaskName, $i.LastRunTime, $i.LastTaskResult
+}
+```
+
+**Geri alma:** Bir adım hizmeti bozarsa `appcmd restore backup "pre-maint-<stamp>"`
+(IIS), SQL `.bak` geri yükleme, MailEnable zip açma. TLS/cipher değişikliği
+geri alınamıyorsa `Enable-TlsCipherSuite` ile eski suite geri eklenir ve
+yeniden başlatılır.
+
+### 11.4 Pencere gerektirmeyen işler
+
+Mesai içinde güvenle yapılabilir: IIS site/pool değişikliği, win-acme
+sertifika yenileme, uygulama dağıtımı, DNS kayıt değişikliği, güvenlik duvarı
+kuralı ekleme, oyun sunucusu servisini yeniden başlatma.

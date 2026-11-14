@@ -209,14 +209,31 @@ flowchart TB
 - Zarif kapanış: yeni eşleşme kabulü durur, aktif maçlar kaydedilir, zamanlayıcılar iptal
   edilir, bağlantılar kapatılır.
 
+**Port topolojisi (canlı makine paylaşımlı — ADR-017).** IIS 80/443'ü
+sahiplendiği için Kestrel bu portları bağlayamaz:
+
+| Ortam | Port | Protokol | Dış erişim |
+|---|---|---|---|
+| Development | `5001` | h2c (cleartext HTTP/2) | Hayır |
+| Production | `5002` | TLS (HTTP/2 + HTTP/1.1) | Evet — `game.koseli.com.tr:5002` |
+| Production | `5003` | HTTP/1.1 health, `127.0.0.1` | Hayır |
+
+Güvenlik duvarında yalnızca `5002/TCP` açılır (`BG-GameServer-5002`).
+
 ### 5.2 Neden Kestrel + Windows Service?
 
-- IIS/HTTP.sys, gRPC ve HTTP/2 için ek yapılandırma ve TLS bağlama gerektirir; ayrıca
-  HTTP.sys gRPC'yi (HTTP/2 trailer) desteklemez — bu yüzden IIS arkasında gRPC
-  çalıştırmak ters vekil gerektirir.
+- Kullanıcının değişmez kısıtı: IIS yerine Kestrel, Windows Service olarak.
 - Kestrel, .NET 10 ile birlikte gelir; HTTP/2 + TLS + ALPN desteği yerleşiktir.
 - Windows Service, sunucu açılışında otomatik başlar; `sc.exe failure` ile çökme sonrası
   otomatik yeniden başlatma yapılandırılır.
+- **Ters vekil kullanılmaz.** Resmi doküman
+  (`learn.microsoft.com/aspnet/core/host-and-deploy/iis/protocols`) out-of-process
+  barındırmada "the reverse proxy connection to the Kestrel server uses **HTTP/1.1**"
+  der; bu gRPC'yi (HTTP/2 trailer + reset frame) kırar. Bu yüzden IIS ARR elenmiştir.
+- **Yedek plan:** IIS **in-process** barındırma. Aynı doküman gRPC için
+  "**In-process hosting**; Windows Server 2022 Build **20348** or later; TLS 1.2+"
+  şartlarını verir ve bu makine build 20348'dir. Yalnızca 5002 portu açılamıyorsa
+  kullanılır; out-of-process'e asla düşülmez.
 
 ## 6. Kimlik ve oturum
 
@@ -546,7 +563,7 @@ Aşama 1 mimarisi aşağıdakileri kırmadan karşılar:
 | R8 | Android cleartext yasağı | Geliştirme zorluğu | Geliştirmede TLS + dev cert veya geçici `network_security_config`; canlıda TLS |
 | R9 | Unity 2022.3 C# 9 sınırı | Paylaşılan kodda C# 10+ kullanılamaz | `LangVersion=9.0`; mimari test |
 | R10 | `Enable-TlsCipherSuite` yeniden başlatma gereksinimi dokümanlarda çelişkili | Bakım penceresi | Yeniden başlatma önerilir; `RUNBOOK.md`'de not |
-| R11 | **Canlı sunucu paylaşımlı**: IIS 80/443'ü kullanıyor (MailEnable + 5 site), SQL Server 2022, Node.js, 4 GB RAM | Kestrel 80/443'ü alamaz; bellek baskısı mevcut siteleri düşürebilir | Ayrı port (5001/5002) + ters vekil veya ayrı makine. `DECISIONS.md` ADR-017, `RUNBOOK.md` §2.8 |
+| R11 | **Canlı sunucu paylaşımlı** (kullanıcı onayladı): IIS 80/443'ü kullanıyor (MailEnable + 5 site), SQL Server 2022, Node.js, 4 GB RAM | Kestrel 80/443'ü alamaz; bellek baskısı mevcut siteleri düşürebilir | **ÇÖZÜLDÜ (tasarım)**: Kestrel Windows Service, `5001` h2c (yalnızca dev) / `5002` TLS (prod), `game.koseli.com.tr:5002`. **Ters vekil kullanılmaz** — IIS ARR out-of-process arka uca HTTP/1.1 ile gider ve gRPC'yi kırar (resmi doküman). Yedek plan: IIS **in-process** (build 20348 destekli). Kaynak limitleri + `sc.exe failure`. `DECISIONS.md` ADR-017, `RUNBOOK.md` §2.8, §10 |
 | R12 | ~~TLS 1.0/1.1 canlıda hâlâ açık~~ → **ÇÖZÜLDÜ**: TLS 1.0/1.1 kapatıldı, internetten doğrulandı (bağlantı sıfırlanıyor) | Yok | `RUNBOOK.md` §2.2, §2.6(f) |
 | R13 | **DNS tek nokta arızası — KABUL EDİLDİ (bilinçli erteleme)**: sunucu kendi yetkili ad sunucusu (`ns1`/`ns2.koseli.com.tr` → **aynı IP** `192.227.177.143`) | Sunucu düşerse alan adı tamamen çözümlenemez | Ara çözüm uygulandı: DNS servis kurtarma politikası + `BG-DNS-Watchdog` (5 dk) + `BG-DNS-ZoneBackup` (günlük). Registrar **Gri Teknoloji A.Ş.** (NIC `gri15`) panel erişimi **alındı** (domain id 3706) ama `reg.com.tr` **DNS barındırma sunmuyor**; tek aday Cloudflare'di ve kullanıcı 2026-11-14'te ertelemeyi seçti. Taşıma prosedürü hazır. `RUNBOOK.md` §2.10, `DECISIONS.md` ADR-019 karar 15 |
 | R14 | **Otomatik yedek yok**, tek disk | Veri kaybı | `RUNBOOK.md` §6 yedekleme betiği + ikinci disk/uzak depo. (DNS zone'ları artık günlük yedekleniyor; SQL/IIS/MailEnable yedeklenmiyor.) |
