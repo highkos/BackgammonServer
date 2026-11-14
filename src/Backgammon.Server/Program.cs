@@ -1,0 +1,285 @@
+using System;
+using System.IO;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json;
+using System.Threading.Tasks;
+using Backgammon.Rules;
+using Backgammon.Rules.Placeholder;
+using Backgammon.Server.Auth;
+using Backgammon.Server.Chat;
+using Backgammon.Server.Configuration;
+using Backgammon.Server.Data;
+using Backgammon.Server.Hubs;
+using Backgammon.Server.Infrastructure;
+using Backgammon.Server.Matches;
+using Backgammon.Server.Matchmaking;
+using Backgammon.Server.Services;
+using MagicOnion.Server;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
+using Serilog;
+using Serilog.Events;
+
+var builder = WebApplication.CreateBuilder(args);
+
+builder.Host.UseWindowsService(options => options.ServiceName = "BackgammonServer");
+
+ConfigureLogging(builder);
+ConfigureOptions(builder);
+ConfigureKestrel(builder);
+ConfigureServices(builder);
+
+var app = builder.Build();
+
+ConfigurePipeline(app);
+InitializeDatabase(app);
+
+app.Lifetime.ApplicationStopping.Register(() =>
+{
+    var registry = app.Services.GetRequiredService<MatchSessionRegistry>();
+    registry.ShutdownAsync().GetAwaiter().GetResult();
+});
+
+try
+{
+    app.Run();
+    return 0;
+}
+catch (Exception ex)
+{
+    Log.Fatal(ex, "The server terminated unexpectedly.");
+    return 1;
+}
+finally
+{
+    Log.CloseAndFlush();
+}
+
+static void ConfigureLogging(WebApplicationBuilder builder)
+{
+    var logDirectory = builder.Configuration["Logging:Directory"];
+    if (string.IsNullOrWhiteSpace(logDirectory))
+    {
+        logDirectory = Path.Combine(AppContext.BaseDirectory, "logs");
+    }
+
+    Directory.CreateDirectory(logDirectory);
+
+    Log.Logger = new LoggerConfiguration()
+        .MinimumLevel.Information()
+        .MinimumLevel.Override("Microsoft.AspNetCore", LogEventLevel.Warning)
+        .MinimumLevel.Override("Microsoft.EntityFrameworkCore", LogEventLevel.Warning)
+        .Enrich.FromLogContext()
+        .WriteTo.Console()
+        .WriteTo.File(
+            Path.Combine(logDirectory, "backgammon-.log"),
+            rollingInterval: RollingInterval.Day,
+            retainedFileCountLimit: 30,
+            shared: true)
+        .CreateLogger();
+
+    builder.Host.UseSerilog();
+}
+
+static void ConfigureOptions(WebApplicationBuilder builder)
+{
+    var services = builder.Services;
+    var configuration = builder.Configuration;
+
+    services.AddOptions<TransportOptions>().Bind(configuration.GetSection(TransportOptions.SectionName));
+    services.AddOptions<AuthOptions>()
+        .Bind(configuration.GetSection(AuthOptions.SectionName))
+        .ValidateDataAnnotations()
+        .ValidateOnStart();
+    services.AddOptions<MatchOptions>()
+        .Bind(configuration.GetSection(MatchOptions.SectionName))
+        .ValidateDataAnnotations()
+        .ValidateOnStart();
+    services.AddOptions<MatchmakingOptions>()
+        .Bind(configuration.GetSection(MatchmakingOptions.SectionName))
+        .ValidateDataAnnotations()
+        .ValidateOnStart();
+    services.AddOptions<ChatOptions>()
+        .Bind(configuration.GetSection(ChatOptions.SectionName))
+        .ValidateDataAnnotations()
+        .ValidateOnStart();
+    services.AddOptions<LimitsOptions>()
+        .Bind(configuration.GetSection(LimitsOptions.SectionName))
+        .ValidateDataAnnotations()
+        .ValidateOnStart();
+    services.AddOptions<SpectatorOptions>().Bind(configuration.GetSection(SpectatorOptions.SectionName));
+}
+
+static void ConfigureKestrel(WebApplicationBuilder builder)
+{
+    builder.WebHost.ConfigureKestrel((context, kestrel) =>
+    {
+        var transport = context.Configuration.GetSection(TransportOptions.SectionName).Get<TransportOptions>()
+            ?? new TransportOptions();
+        var limits = context.Configuration.GetSection(LimitsOptions.SectionName).Get<LimitsOptions>()
+            ?? new LimitsOptions();
+
+        kestrel.AddServerHeader = false;
+        kestrel.Limits.MaxRequestBodySize = limits.MaxMessageBytes;
+
+        if (transport.Mode == TransportMode.Tls)
+        {
+            var certificate = LoadCertificate(transport.Tls);
+            kestrel.ListenAnyIP(transport.GrpcPort, listen =>
+            {
+                listen.Protocols = HttpProtocols.Http2;
+                listen.UseHttps(certificate);
+            });
+        }
+        else
+        {
+            kestrel.ListenAnyIP(transport.GrpcPort, listen => listen.Protocols = HttpProtocols.Http2);
+        }
+
+        kestrel.ListenLocalhost(transport.HealthPort, listen => listen.Protocols = HttpProtocols.Http1);
+    });
+}
+
+static X509Certificate2 LoadCertificate(TlsOptions tls)
+{
+    if (!string.IsNullOrWhiteSpace(tls.CertificatePath))
+    {
+        if (!File.Exists(tls.CertificatePath))
+        {
+            throw new InvalidOperationException("TLS certificate file not found: " + tls.CertificatePath);
+        }
+
+        return string.IsNullOrEmpty(tls.CertificatePassword)
+            ? X509CertificateLoader.LoadPkcs12FromFile(tls.CertificatePath, null)
+            : X509CertificateLoader.LoadPkcs12FromFile(tls.CertificatePath, tls.CertificatePassword);
+    }
+
+    if (string.IsNullOrWhiteSpace(tls.SubjectDistinguishedName))
+    {
+        throw new InvalidOperationException(
+            "Transport:Tls:SubjectDistinguishedName (or CertificatePath) must be configured when Transport:Mode is Tls.");
+    }
+
+    var location = Enum.Parse<StoreLocation>(tls.StoreLocation, ignoreCase: true);
+    using var store = new X509Store(tls.StoreName, location);
+    store.Open(OpenFlags.ReadOnly);
+
+    var matches = store.Certificates.Find(
+        X509FindType.FindBySubjectDistinguishedName,
+        tls.SubjectDistinguishedName,
+        validOnly: false);
+
+    X509Certificate2? best = null;
+    foreach (var candidate in matches)
+    {
+        if (best is null || candidate.NotAfter > best.NotAfter)
+        {
+            best = candidate;
+        }
+    }
+
+    return best ?? throw new InvalidOperationException(
+        "No certificate matching '" + tls.SubjectDistinguishedName + "' was found in " + location + "\\" + tls.StoreName + ".");
+}
+
+static void ConfigureServices(WebApplicationBuilder builder)
+{
+    var services = builder.Services;
+    var configuration = builder.Configuration;
+
+    var connectionString = configuration.GetConnectionString("Default");
+    if (string.IsNullOrWhiteSpace(connectionString))
+    {
+        throw new InvalidOperationException("ConnectionStrings:Default is required.");
+    }
+
+    services.AddDbContextFactory<BackgammonDbContext>(options => options.UseSqlite(connectionString));
+    services.AddScoped(sp => sp.GetRequiredService<IDbContextFactory<BackgammonDbContext>>().CreateDbContext());
+
+    services.AddSingleton<IClock, SystemClock>();
+    services.AddSingleton<IDiceRoller, CryptoDiceRoller>();
+    services.AddSingleton<IGameRules, PlaceholderGameRules>();
+    services.AddSingleton<IBotBrain, PlaceholderBotBrain>();
+
+    services.AddSingleton<DeviceIdHasher>();
+    services.AddSingleton<DisplayNameValidator>();
+    services.AddSingleton<TokenService>();
+    services.AddScoped<PlayerService>();
+
+    services.AddSingleton<MatchRepository>();
+    services.AddSingleton<MatchGroupRegistry>();
+    services.AddSingleton<IMatchNotifier, GroupMatchNotifier>();
+    services.AddSingleton<MatchSessionRegistry>();
+    services.AddSingleton<ConnectionRegistry>();
+    services.AddSingleton<QuickChatRateLimiter>();
+    services.AddSingleton(sp =>
+    {
+        var limits = sp.GetRequiredService<IOptions<LimitsOptions>>().Value;
+        return new TokenBucketRateLimiter(limits.CallsPerSecond, limits.Burst);
+    });
+
+    services.AddSingleton<MatchmakingService>();
+    services.AddHostedService(sp => sp.GetRequiredService<MatchmakingService>());
+    services.AddHostedService<MatchRestoreService>();
+
+    var authOptions = configuration.GetSection(AuthOptions.SectionName).Get<AuthOptions>() ?? new AuthOptions();
+    var tokenService = new TokenService(Options.Create(authOptions));
+
+    services
+        .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+        .AddJwtBearer(options =>
+        {
+            options.TokenValidationParameters = tokenService.CreateValidationParameters();
+            options.RequireHttpsMetadata = false;
+            options.MapInboundClaims = false;
+        });
+
+    services.AddAuthorization();
+
+    services.AddMagicOnion();
+}
+
+static void ConfigurePipeline(WebApplication app)
+{
+    var transport = app.Services.GetRequiredService<IOptions<TransportOptions>>().Value;
+
+    app.MapWhen(
+        context => context.Connection.LocalPort == transport.HealthPort,
+        branch => branch.Run(WriteHealthAsync));
+
+    app.UseSerilogRequestLogging();
+    app.UseRouting();
+    app.UseAuthentication();
+    app.UseAuthorization();
+    app.MapMagicOnionService();
+}
+
+static async Task WriteHealthAsync(HttpContext context)
+{
+    var registry = context.RequestServices.GetRequiredService<MatchSessionRegistry>();
+    var payload = new
+    {
+        status = "ok",
+        activeMatches = registry.ActiveMatchCount,
+        serverTimeUnixMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+    };
+
+    context.Response.StatusCode = StatusCodes.Status200OK;
+    context.Response.ContentType = "application/json";
+    await context.Response.WriteAsync(JsonSerializer.Serialize(payload)).ConfigureAwait(false);
+}
+
+static void InitializeDatabase(WebApplication app)
+{
+    using var scope = app.Services.CreateScope();
+    var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<BackgammonDbContext>>();
+    using var db = factory.CreateDbContext();
+    db.Database.EnsureCreated();
+}

@@ -16,5 +16,8 @@
 	<AnalysisLevel>latest</AnalysisLevel>
 	<Deterministic>true</Deterministic>
 	<ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+	<!-- CS1591: XML doc comments are written for the public API surface that Unity
+		 consumes, but not for every DTO property. Missing docs must not fail the build. -->
+	<NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
 </Project>

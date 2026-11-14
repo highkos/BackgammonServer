@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+	Shared wire contracts. Consumed by the server AND by the Unity client, so this
+	project must stay on netstandard2.1 and must not reference anything server- or
+	engine-specific. No game logic lives here.
+  -->
+  <PropertyGroup>
+	<TargetFramework>netstandard2.1</TargetFramework>
+	<RootNamespace>Backgammon.Contracts</RootNamespace>
+	<AssemblyName>Backgammon.Contracts</AssemblyName>
+	<GenerateDocumentationFile>true</GenerateDocumentationFile>
+	<IsPackable>true</IsPackable>
+	<PackageId>Backgammon.Contracts</PackageId>
+	<Description>Wire contracts (MagicOnion hub interfaces, MessagePack DTOs, error codes) shared by the Backgammon server and Unity client.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+	<PackageReference Include="MagicOnion.Abstractions" />
+	<PackageReference Include="MessagePack" />
+	<PackageReference Include="MessagePack.Annotations" />
+  </ItemGroup>
+
+</Project>

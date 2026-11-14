@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Backgammon.Client/Backgammon.Client.csproj" />
+    <Project Path="src/Backgammon.Contracts/Backgammon.Contracts.csproj" />
+    <Project Path="src/Backgammon.Rules/Backgammon.Rules.csproj" />
+    <Project Path="src/Backgammon.Server/Backgammon.Server.csproj" />
+    <Project Path="src/Backgammon.TestClient/Backgammon.TestClient.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Backgammon.Tests/Backgammon.Tests.csproj" />
+  </Folder>
+</Solution>

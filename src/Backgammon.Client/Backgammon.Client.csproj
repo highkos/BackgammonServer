@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+	UI-agnostic client library. Shared with Unity, so netstandard2.1 and no
+	UnityEngine types. The game plugs in through IOnlineGame; main-thread
+	marshalling goes through IDispatcher.
+  -->
+  <PropertyGroup>
+	<TargetFramework>netstandard2.1</TargetFramework>
+	<RootNamespace>Backgammon.Client</RootNamespace>
+	<AssemblyName>Backgammon.Client</AssemblyName>
+	<GenerateDocumentationFile>true</GenerateDocumentationFile>
+	<IsPackable>true</IsPackable>
+	<PackageId>Backgammon.Client</PackageId>
+	<Description>Transport-agnostic Backgammon client: login, matchmaking, match messaging, reconnect and state resync.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+	<ProjectReference Include="..\Backgammon.Contracts\Backgammon.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+	<PackageReference Include="MagicOnion.Client" />
+	<PackageReference Include="MessagePack" />
+  </ItemGroup>
+
+</Project>

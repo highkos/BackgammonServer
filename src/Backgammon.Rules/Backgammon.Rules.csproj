@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+	The single copy of the backgammon rule code. Referenced directly by
+	Backgammon.Server (project reference) and, later, by the Unity client.
+	It is never translated to another language and never duplicated.
+
+	Hard constraints:
+	  * netstandard2.1 so the exact same assembly runs in Unity 2022.3 LTS.
+	  * No UnityEngine, no ASP.NET Core, no MagicOnion, no I/O, no static mutable state.
+	  * Deterministic: same input state + same dice + same move => same output state.
+  -->
+  <PropertyGroup>
+	<TargetFramework>netstandard2.1</TargetFramework>
+	<RootNamespace>Backgammon.Rules</RootNamespace>
+	<AssemblyName>Backgammon.Rules</AssemblyName>
+	<GenerateDocumentationFile>true</GenerateDocumentationFile>
+	<IsPackable>true</IsPackable>
+	<PackageId>Backgammon.Rules</PackageId>
+	<Description>Pure, deterministic backgammon rule engine shared by the server and the Unity client.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+	<ProjectReference Include="..\Backgammon.Contracts\Backgammon.Contracts.csproj" />
+  </ItemGroup>
+
+</Project>
