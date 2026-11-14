@@ -83,7 +83,7 @@ Tests ──► hepsi
 
 | Bileşen | Sürüm | Gerekçe |
 | --- | --- | --- |
-| .NET SDK | **10.0.403** | En yeni LTS; Server 2016 resmî destekli |
+| .NET SDK | **10.0.403** | En yeni LTS; Windows Server 2022 resmî destekli |
 | .NET hedefi (sunucu) | `net10.0` | LTS, destek 2028-11-14 |
 | .NET hedefi (paylaşılan) | `netstandard2.1` | Unity 2022.3 uyumu |
 | C# dili (paylaşılan) | **9.0** | Unity 2022.3 derleyici sınırı |
@@ -97,6 +97,11 @@ Tüm sürümler `Directory.Packages.props` içinde sabittir. Gerekçeler:
 
 ### Doğrulama durumu (Aşama 0)
 
+> **Platform değişikliği (2026-11-14):** Canlı sunucu Windows Server 2016'dan
+> **Windows Server 2022**'ye taşınmaktadır (bkz. ADR-018). Aşağıdaki ölçümler
+> Server 2016 üzerinde alınmıştır; Server 2022 kurulumundan sonra
+> **tekrarlanacaktır**.
+
 | Doğrulama | Durum |
 | --- | --- |
 | .NET 10 runtime'ın Windows Server 2016'da çalışması | ✅ Gerçek makinede doğrulandı (10.0.0 runtime) |
@@ -105,6 +110,7 @@ Tüm sürümler `Directory.Packages.props` içinde sabittir. Gerekçeler:
 | Cleartext HTTP/2 (h2c, geliştirme modu) | ✅ Doğrulandı |
 | TLS 1.0/1.1 kapatma | ⛔ Uygulanmadı — yeniden başlatma + canlı sunucu onayı gerekli |
 | Gerçek CA sertifikası | ⛔ Yok — makinede yalnızca self-signed sertifika var |
+| Windows Server 2022 + TLS 1.3 doğrulaması | ⏳ Kurulum sonrası yapılacak |
 
 Ayrıntılı kanıt: [`docs/RUNBOOK.md`](docs/RUNBOOK.md) §2.6–2.8,
 [`docs/DECISIONS.md`](docs/DECISIONS.md) ADR-011 ve ADR-017.
@@ -115,7 +121,7 @@ Ayrıntılı kanıt: [`docs/RUNBOOK.md`](docs/RUNBOOK.md) §2.6–2.8,
 
 ### Gereksinimler
 
-- Windows 10/11 (geliştirme) veya Windows Server 2016+ (canlı)
+- Windows 10/11 (geliştirme) veya Windows Server 2022+ (canlı)
 - .NET SDK 10.0.403
 - PowerShell 5.1+
 
@@ -275,7 +281,7 @@ seçilir. Yer tutucudan gerçeğe geçiş **tek satırlık DI kaydı** ile olur.
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Mimari, kural paylaşımı kanıtı, oturum kurtarma, riskler |
 | [`docs/PROTOCOL.md`](docs/PROTOCOL.md) | Hub arayüzleri, DTO'lar, hata kodları, idempotency |
 | [`docs/DECISIONS.md`](docs/DECISIONS.md) | Her önemli karar ve gerekçesi (ADR) |
-| [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | Server 2016 TLS/HTTP2, servis, yedek, sorun giderme, Plan B |
+| [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | TLS/HTTP2 doğrulaması, servis, yedek, sorun giderme, Plan B |
 | [`docs/UNITY_INTEGRATION.md`](docs/UNITY_INTEGRATION.md) | Unity kurulumu, IL2CPP/AOT, Android kontrol listesi |
 | [`docs/PRIVACY.md`](docs/PRIVACY.md) | KVKK veri envanteri ve saklama süreleri |
 

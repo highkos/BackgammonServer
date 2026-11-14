@@ -232,6 +232,9 @@ için yazma eşzamanlılığı düşük. 200 eşzamanlı maç yük testinde doğ
 
 ## ADR-010 — Windows Server 2016 yaşam döngüsü riski
 
+> **Kısmen geçersiz — bkz. ADR-018.** Canlı platform Windows Server 2022'ye
+> taşınmaktadır. Aşağıdaki EOL analizi tarihsel kayıt olarak korunmuştur.
+
 **Bağlam.** Canlı sunucu Windows Server 2016.
 
 **Karar.** Aşama 1 Server 2016 üzerinde planlanır; risk kayıt altına alınır ve
@@ -253,6 +256,10 @@ tarafı bugün çalışıyor (ADR-011), ancak:
 ---
 
 ## ADR-011 — Server 2016 + HTTP/2 over TLS doğrulaması
+
+> **Kanıtlar arşivlendi — bkz. ADR-018.** Aşağıdaki ölçümler Windows Server 2016
+> üzerinde alınmıştır. Windows Server 2022 kurulumundan sonra doğrulama
+> **tekrarlanacaktır** (TLS 1.3 mevcut olacak).
 
 **Bağlam.** Canlıda gRPC/HTTP2 TLS üzerinden çalışmak zorunda.
 
