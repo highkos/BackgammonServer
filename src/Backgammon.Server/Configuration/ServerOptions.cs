@@ -182,6 +182,139 @@ namespace Backgammon.Server.Configuration
         /// <summary>Maximum quick-chat messages allowed per match per player.</summary>
         [Range(1, 1000)]
         public int MaxPerMatch { get; set; } = 30;
+
+        /// <summary>Master switch for free-text chat. Quick chat is unaffected.</summary>
+        public bool Enabled { get; set; } = true;
+
+        /// <summary>User-content terms version a player must accept before sending free text.</summary>
+        [Range(0, 1000)]
+        public int RequiredTermsVersion { get; set; } = 1;
+
+        /// <summary>Maximum accepted message length in characters, after trimming.</summary>
+        [Range(1, 2000)]
+        public int MaxContentLength { get; set; } = 500;
+
+        /// <summary>Sustained send rate per player per channel, in messages per second.</summary>
+        [Range(0.01, 100)]
+        public double MaxMessagesPerChannelPerSecond { get; set; } = 0.5;
+
+        /// <summary>Burst allowance for the per-channel send limiter.</summary>
+        [Range(1, 100)]
+        public int ChannelBurst { get; set; } = 3;
+
+        /// <summary>Hard cap on messages a player may send in any 60-second window.</summary>
+        [Range(1, 600)]
+        public int MaxMessagesPerMinute { get; set; } = 20;
+
+        /// <summary>How many undelivered direct messages are returned on reconnect.</summary>
+        [Range(1, 1000)]
+        public int MaxPendingMessages { get; set; } = 100;
+
+        /// <summary>Window used to coalesce channel writes into one transaction.</summary>
+        [Range(0, 1000)]
+        public int BatchWindowMs { get; set; } = 50;
+
+        public ChatRetentionOptions Retention { get; set; } = new ChatRetentionOptions();
+
+        public ChatFilterOptions Filter { get; set; } = new ChatFilterOptions();
+
+        /// <summary>Public rooms. Seeded into the database at startup; users cannot create rooms.</summary>
+        public ChatRoomOptions[] Rooms { get; set; } = Array.Empty<ChatRoomOptions>();
+    }
+
+    public sealed class ChatRetentionOptions
+    {
+        /// <summary>Days a match-channel message is kept.</summary>
+        [Range(1, 3650)]
+        public int MatchDays { get; set; } = 90;
+
+        /// <summary>Days a direct message is kept.</summary>
+        [Range(1, 3650)]
+        public int DirectDays { get; set; } = 90;
+
+        /// <summary>Days a room message is kept. Rooms are high volume, so this is short.</summary>
+        [Range(1, 3650)]
+        public int RoomDays { get; set; } = 7;
+    }
+
+    public sealed class ChatFilterOptions
+    {
+        /// <summary>Filter implementation to use. Only <c>Placeholder</c> ships today.</summary>
+        [Required]
+        public string Provider { get; set; } = "Placeholder";
+    }
+
+    public sealed class ChatRoomOptions
+    {
+        [Required]
+        [MinLength(1)]
+        [MaxLength(32)]
+        public string Id { get; set; } = string.Empty;
+
+        [Required]
+        [MinLength(1)]
+        [MaxLength(64)]
+        public string DisplayName { get; set; } = string.Empty;
+
+        [Required]
+        [MinLength(2)]
+        [MaxLength(8)]
+        public string Language { get; set; } = "tr";
+
+        [Range(2, 5000)]
+        public int MaxMembers { get; set; } = 200;
+    }
+
+    public sealed class SocialOptions
+    {
+        public const string SectionName = "Social";
+
+        /// <summary>Maximum accepted friends per player.</summary>
+        [Range(1, 5000)]
+        public int MaxFriends { get; set; } = 200;
+
+        /// <summary>Maximum unanswered outgoing friend requests per player.</summary>
+        [Range(1, 1000)]
+        public int MaxPendingOutgoing { get; set; } = 50;
+
+        /// <summary>Friend requests a player may send in any 24-hour window.</summary>
+        [Range(1, 1000)]
+        public int FriendRequestsPerDay { get; set; } = 20;
+
+        /// <summary>Debounce applied to presence fan-out, in milliseconds.</summary>
+        [Range(0, 60000)]
+        public int PresenceDebounceMs { get; set; } = 1000;
+    }
+
+    public sealed class ModerationOptions
+    {
+        public const string SectionName = "Moderation";
+
+        /// <summary>Reports a player may file in any 24-hour window.</summary>
+        [Range(1, 1000)]
+        public int ReportsPerDay { get; set; } = 10;
+
+        /// <summary>Distinct reporters needed before a message is hidden automatically.</summary>
+        [Range(1, 100)]
+        public int AutoHideReportThreshold { get; set; } = 3;
+
+        /// <summary>Rolling window in which filter rejections are counted, in minutes.</summary>
+        [Range(1, 1440)]
+        public int ViolationWindowMinutes { get; set; } = 10;
+
+        /// <summary>Escalating mutes applied as the violation count grows.</summary>
+        public MuteEscalationRule[] MuteEscalation { get; set; } = Array.Empty<MuteEscalationRule>();
+    }
+
+    public sealed class MuteEscalationRule
+    {
+        /// <summary>Violation count at or above which this rule applies.</summary>
+        [Range(1, 1000)]
+        public int Violations { get; set; }
+
+        /// <summary>Mute duration in minutes.</summary>
+        [Range(1, 525600)]
+        public int Minutes { get; set; }
     }
 
     public sealed class LimitsOptions
@@ -205,11 +338,61 @@ namespace Backgammon.Server.Configuration
     {
         public const string SectionName = "Spectator";
 
-        /// <summary>Reserved for Stage 2. Spectator join is not implemented yet.</summary>
+        /// <summary>When false, <c>ISpectatorHub</c> rejects every join.</summary>
         public bool Enabled { get; set; }
 
-        /// <summary>Broadcast delay applied to spectator events, in milliseconds.</summary>
+        /// <summary>
+        /// Broadcast delay applied to spectator events, in milliseconds. Must be at least
+        /// <see cref="MatchOptions.TurnSeconds"/> seconds so a spectator can never relay
+        /// information to a seated player.
+        /// </summary>
         [Range(0, 600000)]
         public int BroadcastDelayMs { get; set; } = 30000;
+
+        /// <summary>Maximum concurrent spectators per match.</summary>
+        [Range(1, 10000)]
+        public int MaxSpectatorsPerMatch { get; set; } = 50;
+
+        /// <summary>Maximum matches one player may watch at the same time.</summary>
+        [Range(1, 100)]
+        public int MaxWatchedMatchesPerPlayer { get; set; } = 3;
+
+        /// <summary>Spectator joins allowed per player per minute.</summary>
+        [Range(1, 600)]
+        public int JoinPerMinute { get; set; } = 5;
+    }
+
+    public sealed class LeaderboardOptions
+    {
+        public const string SectionName = "Leaderboard";
+
+        /// <summary>How often the leaderboard snapshot is regenerated, in seconds.</summary>
+        [Range(10, 86400)]
+        public int SnapshotIntervalSeconds { get; set; } = 60;
+
+        /// <summary>Rows materialised per scope.</summary>
+        [Range(1, 10000)]
+        public int TopCount { get; set; } = 100;
+
+        /// <summary>Season length in days.</summary>
+        [Range(1, 3650)]
+        public int SeasonLengthDays { get; set; } = 90;
+    }
+
+    public sealed class DatabaseOptions
+    {
+        public const string SectionName = "Database";
+
+        /// <summary>
+        /// When true the server applies pending EF Core migrations at startup. Production
+        /// keeps this false and runs <c>dotnet ef database update</c> by hand (RUNBOOK §12).
+        /// </summary>
+        public bool AutoMigrate { get; set; } = true;
+
+        /// <summary>
+        /// When true and <see cref="AutoMigrate"/> is false, the server refuses to start if
+        /// migrations are pending. Prevents running against a stale schema.
+        /// </summary>
+        public bool FailOnPendingMigrations { get; set; } = true;
     }
 }

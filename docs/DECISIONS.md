@@ -852,8 +852,207 @@ etkisi, Aşama 1 kırılma analizi, 8 adımlı uygulama sırası, 9 risk ve 8 a�
 - Sıralama anlık `ORDER BY` yerine periyodik snapshot ile: SQLite'ta tam tarama
   sohbet yazmalarıyla birleşince kabul edilemez.
 
-**Sonuç.** Onay gelirse `STAGE2-SOCIAL.md` §18 sırasıyla uygulanır ve §20'deki
-ADR adayları (ADR-027…ADR-033) gerçek ADR olarak bu dosyaya taşınır. Onay
-gelmezse belge tasarım olarak kalır; Aşama 1 kodu etkilenmez.
+**Sonuç.** Kullanıcı 2026-11-15'te tasarımı ve sekiz açık sorunun tamamını
+onayladı. Uygulama `STAGE2-SOCIAL.md` §18 sırasıyla yapılır; ADR-027…ADR-033
+aşağıdadır.
+
+---
+
+## ADR-027 — Sohbet ayrı hub (`IChatHub`), maç hub'ına metot eklenmez
+
+**Bağlam.** Aşama 2 serbest metin sohbet, DM, arkadaşlık, raporlama ve seyirci
+getiriyor. Bunlar `IBackgammonHub`'a metot olarak eklenebilirdi.
+
+**Karar.** Sohbet ve sosyal özellikler **ayrı hub'lara** konur: `IChatHub`,
+`ISocialHub`, `ISpectatorHub`. `IBackgammonHub` yalnızca maç akışını taşımaya
+devam eder.
+
+**Gerekçe.**
+- **Ömür farkı.** Maç hub bağlantısı maç oturumuna bağlı; sohbet bağlantısı
+  oyuncunun çevrimiçi olmasına bağlı. Aynı bağlantıya iki farklı yaşam döngüsü
+  yüklemek, Aşama 1'de kurulan "maç oturumu bağlantıdan bağımsızdır" ilkesini
+  (ADR-008) bulanıklaştırırdı.
+- **Hız limiti ve hata semantiği farklı.** Sohbet mesajı reddedildiğinde maç
+  durumu etkilenmemeli; maç hub'ında tek bir filtrenin tüm metotları sarması
+  istenmeyen yan etkiler doğurur.
+- **Aşama 1 istemcisi kırılmaz.** `IBackgammonHub` imzası değişmediği için
+  mevcut Unity istemcisi güncelleme gerektirmez.
+
+**Sonuç.** Üç yeni hub, üç yeni bağlantı türü. İstemci kütüphanesi bunları tek
+bir `BackgammonClient` içinde yönetir; Unity tarafında ek iş yok.
+
+---
+
+## ADR-028 — `IContentFilter` `Backgammon.Rules` içinde
+
+**Bağlam.** Küfür/uygunsuz içerik filtresi sunucuda çalışır. Ama saf,
+deterministik ve yan etkisiz bir fonksiyondur.
+
+**Karar.** `IContentFilter` arayüzü ve `PlaceholderContentFilter` uygulaması
+`Backgammon.Rules` içinde yaşar. Sunucu proje referansıyla kullanır.
+
+**Gerekçe.** "Kural kodu tek kopya, saf C#" ilkesinin doğal uzantısı: filtre
+Unity'de de (ör. istemci tarafı ön uyarı) aynı derlenmiş kütüphaneden
+çalışabilir. `netstandard2.1` uyumludur, sunucu/Unity bağımlılığı yoktur.
+
+**Sonuç.** Filtre kelime listesi yapılandırmadan gelir; `Rules` içinde gömülü
+liste yoktur (deterministiklik ve güncellenebilirlik).
+
+---
+
+## ADR-029 — DM yalnızca arkadaşlar arasında
+
+**Bağlam.** Serbest DM, taciz ve spam için en geniş yüzeydir (risk S3).
+
+**Karar.** `SendDirectAsync` yalnızca **karşılıklı arkadaşlık** varsa çalışır;
+aksi hâlde `NotFriends` hatası döner. Arkadaşlık isteğinde metin alanı yoktur
+(S3 sorusu: hayır).
+
+**Gerekçe.** Google Play kullanıcı içeriği politikası, istenmeyen teması
+engellemeyi bekler. Arkadaşlık isteği metinsiz olduğu için ilk temas yüzeyi
+kapalıdır; DM ancak iki taraf da kabul ettikten sonra açılır.
+
+**Sonuç.** DM hacmi düşük kalır; moderasyon yükü azalır. Oda sohbeti ve maç
+sohbeti ayrı kanallar olarak açık kalır.
+
+---
+
+## ADR-030 — Kanal başına aktör + 50 ms toplu yazma
+
+**Bağlam.** Sohbet, SQLite üzerinde maç akışına göre ~10× yazma üretir. SQLite
+tek yazıcıdır (ADR-023).
+
+**Karar.** Her sohbet kanalı (maç, oda, DM çifti) kendi `Channel<T>` aktörüne
+sahiptir. Gelen mesajlar **50 ms** pencerede toplanır ve tek transaction'da
+yazılır. Yayın (broadcast) toplu yazmadan **önce** yapılır; yazma başarısız
+olursa günlüğe hata düşer, kullanıcı akışı bozulmaz.
+
+**Gerekçe.** Ölçüm hedefi: 200 eşzamanlı maç + sohbet altında yazma gecikmesi
+kabul edilebilir kalmalı. Toplu yazma, SQLite'ın `busy_timeout` ile
+serileşmesini tek transaction'a indirir.
+
+**Sonuç.** Mesaj kaybı riski 50 ms'lik pencereyle sınırlıdır ve yalnızca süreç
+çökmesi durumunda ortaya çıkar. §18.2 yük testi eşiği aşılırsa PostgreSQL'e
+geçiş yolu açıktır (ADR-009 soyutlaması).
+
+---
+
+## ADR-031 — Seyirci yayın gecikmesi ≥ tur süresi (zorunlu doğrulama)
+
+**Bağlam.** Seyirci, oyuncunun elini görebilirse hile aracı olur (risk S4).
+
+**Karar.** `Spectator:BroadcastDelayMs` **en az** `Match:TurnSeconds * 1000`
+olmalıdır. `ValidateOnStart` ile doğrulanır; sağlanmazsa **sunucu başlamaz**.
+Engellenen oyuncunun maçı seyredilemez (S5 sorusu: hayır).
+
+**Gerekçe.** Gecikme tur süresinden kısa olursa seyirci, rakibin göreceği
+bilgiyi önceden görebilir. Yapılandırma hatasını çalışma zamanına bırakmak
+kabul edilemez; başlangıçta durdurmak tek güvenli yol.
+
+**Sonuç.** Seyirci deneyimi en az bir tur geriden gelir. Bu, ürün kararıdır ve
+belgelenmiştir.
+
+---
+
+## ADR-032 — Sıralama periyodik snapshot ile (anlık `ORDER BY` yok)
+
+**Bağlam.** Sıralama tablosu her istendiğinde `ORDER BY Rating` tam tarama
+yapar; sohbet yazmalarıyla birleşince SQLite'ta kabul edilemez.
+
+**Karar.** `LeaderboardSnapshots` tablosu **60 saniyede bir** arka plan
+servisiyle yenilenir. İstemci snapshot'ı okur. Sezon uzunluğu
+`Leaderboard:SeasonDays` (varsayılan **90**).
+
+**Gerekçe.** Okuma/yazma oranı çok yüksek bir uç nokta için önceden hesaplama
+standart çözümdür. 60 saniyelik tazelik ürün için yeterlidir.
+
+**Sonuç.** Sıralama en fazla 60 saniye geriden gelir. Snapshot tablosu küçük
+tutulur (ilk N oyuncu + oyuncunun kendi satırı).
+
+---
+
+## ADR-033 — Hesap silmede sohbet mesajı tombstone (fiziksel silme değil)
+
+**Bağlam.** Google Play hesap silme zorunluluğu ile sohbet kayıtlarının
+bütünlüğü çakışır.
+
+**Karar.** Hesap silindiğinde oyuncu satırı anonimleştirilir; sohbet mesajları
+**fiziksel olarak silinmez**, `SenderDisplayName` tombstone'a çevrilir ve
+`SenderPlayerId` korunur (rapor incelemesi için). KVKK veri envanterinde bu
+açıkça yazılıdır.
+
+**Gerekçe.** Mesajları silmek, devam eden bir taciz/rapor incelemesini
+imkânsız kılar ve diğer kullanıcıların sohbet geçmişini bozar. Anonimleştirme
+KVKK "silme" yükümlülüğünü karşılar (geri döndürülemez kişisel veri bağı
+kalmaz).
+
+**Sonuç.** `PRIVACY.md` §1'de sohbet satırları "anonimleştirilir, silinmez"
+olarak işaretlenir.
+
+---
+
+## ADR-034 — `EnsureCreated()` yerine EF Core migration + yapılandırma kapısı
+
+**Bağlam.** Aşama 1'de şema `db.Database.EnsureCreated()` ile üretiliyordu.
+`EnsureCreated()` migration geçmişi yazmaz ve **mevcut** bir veritabanına
+kolon/tablo ekleyemez. Aşama 2 dokuz yeni tablo ve `Players` üzerinde yedi
+yeni kolon ekliyor; `EnsureCreated()` ile bu dağıtılamaz.
+
+**Karar.**
+1. Şema artık EF Core migration'larıyla yönetilir. İlk migration
+   `InitialSchema` adını taşır ve Aşama 1 + Aşama 2 şemasının tamamını
+   oluşturur (Aşama 1'de migration geçmişi hiç yoktu, bu yüzden "artımlı"
+   bir başlangıç mümkün değildi).
+2. `Database:AutoMigrate` (varsayılan `true`) açıksa sunucu açılışta
+   `Migrate()` çağırır. Geliştirme ve testler bunu kullanır.
+3. Üretimde `Database:AutoMigrate=false`. Migration **elle** çalıştırılır
+   (`dotnet ef database update`, RUNBOOK §12). `Database:FailOnPendingMigrations=true`
+   olduğu için bekleyen migration varsa sunucu **başlamaz** ve hangi
+   migration'ların eksik olduğunu söyleyen net bir hata verir.
+4. `BackgammonDbContextFactory` (`IDesignTimeDbContextFactory`) eklendi;
+   `dotnet ef` komutları gerçek host'u ayağa kaldırmadan, üretim sırlarına
+   ihtiyaç duymadan çalışır.
+5. `TestDatabase` artık `EnsureCreated()` değil `Migrate()` kullanır, ve
+   `DatabaseSchemaTests` model/migration kaymasını (`HasPendingModelChanges`)
+   her test koşusunda yakalar.
+
+**Gerekçe.** Otomatik `Migrate()` üretimde geri alma zorluğu yaratır: kötü bir
+migration yeniden başlatmada kendiliğinden uygulanır. Buna karşılık hiç
+migration uygulanmaması daha da kötüdür (şema sessizce eski kalır). Kapı
+(`AutoMigrate` + `FailOnPendingMigrations`) her iki uçtan da kaçınır: üretimde
+operatör bilinçli karar verir, unutursa sunucu gürültülü şekilde durur.
+
+**Sonuç.** Üretim dağıtımı iki adımlıdır: (1) `BG-Backup-All` tetikle,
+(2) `dotnet ef database update`. RUNBOOK §12 bunu adım adım anlatır.
+`EnsureCreated()` ile üretilmiş eski bir geliştirme veritabanı baseline
+gerektirir (RUNBOOK §12.2).
+
+---
+## ADR-035 — `DateTimeOffset` kolonları SQLite'ta Unix ms `long` olarak saklanır
+
+**Bağlam.** Aşama 2 sohbet/şikâyet/sıralama sorguları zaman aralığı
+karşılaştırması yapar (`CreatedAtUtc >= windowStart`, `MuteUntilUtc > now`).
+EF Core 10 + SQLite sağlayıcısı `DateTimeOffset` üzerinde aralık
+karşılaştırmasını **SQL'e çeviremez** ve çalışma zamanında
+`InvalidOperationException` fırlatır. Ayrıca SQLite'ta `DateTimeOffset`
+metin olarak saklandığı için sıralama karşılaştırması kültür/offset'e duyarlı
+olurdu.
+
+**Karar.** `BackgammonDbContext.OnModelCreating` içindeki
+`ApplyUtcTimestampConvention`, modeldeki **her** `DateTimeOffset` ve
+`DateTimeOffset?` özelliğine `ValueConverter<DateTimeOffset, long>` (Unix
+epoch milisaniye, UTC) uygular. Migration'daki tüm zaman kolonları `INTEGER`
+olur.
+
+**Gerekçe.**
+- Aralık/sıralama sorguları SQLite'ta yerel olarak çalışır, indekslenebilir.
+- Depolama biçimi kültürden ve saat diliminden bağımsızdır.
+- PostgreSQL'e geçişte `timestamptz` eşlemesi tek bir yerde (convention)
+  değiştirilir; entity'ler ve sorgular dokunulmadan kalır.
+
+**Sonuç.** C# tarafında API hâlâ `DateTimeOffset`'tır; dönüşüm şeffaftır.
+Tel formatı (`*UnixMs` alanları) zaten `long` olduğu için istemci etkilenmez.
+Kural: yeni bir zaman kolonu eklerken **asla** `string`/`DateTime` kullanma,
+`DateTimeOffset` kullan ve convention'a bırak.
 
 ---

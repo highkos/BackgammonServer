@@ -12,12 +12,36 @@ Hedef: Unity 2022.3 LTS veya üzeri, Android (IL2CPP, arm64 + armv7), Google Pla
 | Derleme | TFM | İçerik | Unity'de kullanım |
 | --- | --- | --- | --- |
 | `Backgammon.Contracts.dll` | netstandard2.1 | Hub arayüzleri, DTO'lar, hata kodları, protokol sürümü | Ortak sözleşme |
-| `Backgammon.Rules.dll` | netstandard2.1 | `IGameRules`, `IBotBrain`, yer tutucu uygulamalar | İstemci tarafı ön doğrulama / offline |
+| `Backgammon.Rules.dll` | netstandard2.1 | `IGameRules`, `IBotBrain`, `IContentFilter`, `LeagueTier`, yer tutucu uygulamalar | İstemci tarafı ön doğrulama / offline |
 | `Backgammon.Client.dll` | netstandard2.1 | Bağlantı, eşleşme, maç mesajları, yeniden bağlanma | Ağ katmanı |
 
 **Kritik:** Bu üç DLL **sunucuda kullanılanın aynısıdır**. Kural kodu hiçbir dile
 çevrilmez, ikinci kopya tutulmaz. Sunucu `Backgammon.Rules`'u proje referansıyla
 kullanır; Unity aynı kaynaktan derlenmiş DLL'i kullanır.
+
+### 1.1 Aşama 2 hub'ları (sözleşmeler hazır, istemci sarmalayıcısı yok)
+
+`Backgammon.Contracts.dll` içinde Aşama 2 hub'ları **zaten var**; Unity tarafında
+bunları doğrudan `StreamingHubClient.ConnectAsync<THub, TReceiver>` ile
+bağlayabilirsiniz:
+
+| Hub | Receiver | Not |
+| --- | --- | --- |
+| `IChatHub` | `IChatHubReceiver` | `HelloAsync` → `AcceptTermsAsync` (gerekliyse) → `SendMessageAsync` |
+| `ISocialHub` | `ISocialHubReceiver` | Arkadaş/engel/şikâyet; `AcceptTermsAsync` burada |
+| `ISpectatorHub` | `ISpectatorHubReceiver` | Salt-okunur; olaylar `Spectator:BroadcastDelayMs` gecikmeli |
+| `ILeaderboardHub` | `ILeaderboardHubReceiver` | Boş receiver; yoklanabilir |
+
+`Backgammon.Client.dll` bugün **yalnızca** `IBackgammonHub` akışını sarmalar.
+Aşama 2 hub'ları için istemci sarmalayıcıları henüz yok; Unity tarafında ya
+doğrudan MagicOnion istemcisini kullanın ya da sarmalayıcılar eklenene kadar
+bekleyin. Bu bir sözleşme değişikliği gerektirmez.
+
+**AOT notu:** Yeni DTO'lar (`ChatMessageDto`, `FriendRequestDto`, `SpectatorEventDto`,
+`LeaderboardDto`, …) MessagePack `[MessagePackObject]` ile işaretlidir; §4'teki
+`MessagePackInitializer` bunları **otomatik** kapsar çünkü initializer assembly
+taramasıyla üretilir. Elle bir şey eklemeniz gerekmez, ancak `link.xml`'e
+`Backgammon.Contracts` zaten ekli olmalıdır (§6.1).
 
 ---
 

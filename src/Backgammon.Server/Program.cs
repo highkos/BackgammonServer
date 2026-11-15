@@ -1,19 +1,24 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using System.Threading.Tasks;
 using Backgammon.Rules;
 using Backgammon.Rules.Placeholder;
+using Backgammon.Rules.Social;
 using Backgammon.Server.Auth;
 using Backgammon.Server.Chat;
 using Backgammon.Server.Configuration;
 using Backgammon.Server.Data;
 using Backgammon.Server.Hubs;
 using Backgammon.Server.Infrastructure;
+using Backgammon.Server.Leaderboard;
 using Backgammon.Server.Matches;
 using Backgammon.Server.Matchmaking;
 using Backgammon.Server.Services;
+using Backgammon.Server.Social;
+using Backgammon.Server.Spectator;
 using MagicOnion.Server;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
@@ -114,7 +119,27 @@ static void ConfigureOptions(WebApplicationBuilder builder)
         .Bind(configuration.GetSection(LimitsOptions.SectionName))
         .ValidateDataAnnotations()
         .ValidateOnStart();
-    services.AddOptions<SpectatorOptions>().Bind(configuration.GetSection(SpectatorOptions.SectionName));
+    services.AddOptions<SpectatorOptions>()
+        .Bind(configuration.GetSection(SpectatorOptions.SectionName))
+        .ValidateDataAnnotations()
+        .ValidateOnStart();
+    services.AddSingleton<IValidateOptions<SpectatorOptions>, SpectatorOptionsValidator>();
+    services.AddOptions<SocialOptions>()
+        .Bind(configuration.GetSection(SocialOptions.SectionName))
+        .ValidateDataAnnotations()
+        .ValidateOnStart();
+    services.AddOptions<ModerationOptions>()
+        .Bind(configuration.GetSection(ModerationOptions.SectionName))
+        .ValidateDataAnnotations()
+        .ValidateOnStart();
+    services.AddOptions<LeaderboardOptions>()
+        .Bind(configuration.GetSection(LeaderboardOptions.SectionName))
+        .ValidateDataAnnotations()
+        .ValidateOnStart();
+    services.AddOptions<DatabaseOptions>()
+        .Bind(configuration.GetSection(DatabaseOptions.SectionName))
+        .ValidateDataAnnotations()
+        .ValidateOnStart();
 }
 
 static void ConfigureKestrel(WebApplicationBuilder builder)
@@ -229,6 +254,31 @@ static void ConfigureServices(WebApplicationBuilder builder)
     services.AddHostedService(sp => sp.GetRequiredService<MatchmakingService>());
     services.AddHostedService<MatchRestoreService>();
 
+    // ---- Stage 2: chat ---------------------------------------------------
+    services.AddSingleton<IContentFilter, PlaceholderContentFilter>();
+    services.AddSingleton<ChatGroupRegistry>();
+    services.AddSingleton<ChatRateLimiter>();
+    services.AddSingleton<ChatWritePipeline>();
+    services.AddScoped<ChatService>();
+    services.AddHostedService<ChatRoomSeeder>();
+    services.AddHostedService<ChatRetentionService>();
+
+    // ---- Stage 2: social -------------------------------------------------
+    services.AddSingleton<SocialGroupRegistry>();
+    services.AddSingleton<PresenceService>();
+    services.AddScoped<SocialService>();
+    services.AddScoped<ReportService>();
+
+    // ---- Stage 2: spectator ----------------------------------------------
+    services.AddSingleton<SpectatorGroupRegistry>();
+    services.AddSingleton<SpectatorBroadcastService>();
+    services.AddSingleton<SpectatorService>();
+
+    // ---- Stage 2: leaderboard --------------------------------------------
+    services.AddScoped<SeasonService>();
+    services.AddScoped<LeaderboardService>();
+    services.AddHostedService<LeaderboardSnapshotService>();
+
     var authOptions = configuration.GetSection(AuthOptions.SectionName).Get<AuthOptions>() ?? new AuthOptions();
     var tokenService = new TokenService(Options.Create(authOptions));
 
@@ -286,8 +336,30 @@ static void InitializeDatabase(WebApplication app)
 {
     using var scope = app.Services.CreateScope();
     var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<BackgammonDbContext>>();
+    var databaseOptions = scope.ServiceProvider.GetRequiredService<IOptions<DatabaseOptions>>().Value;
     using var db = factory.CreateDbContext();
-    db.Database.EnsureCreated();
+
+    if (databaseOptions.AutoMigrate)
+    {
+        db.Database.Migrate();
+    }
+    else
+    {
+        var pending = db.Database.GetPendingMigrations().ToList();
+        if (pending.Count > 0)
+        {
+            var message =
+                "The database schema is out of date. Pending migrations: " + string.Join(", ", pending) +
+                ". Run 'dotnet ef database update --project src\\Backgammon.Server' (RUNBOOK §12).";
+
+            if (databaseOptions.FailOnPendingMigrations)
+            {
+                throw new InvalidOperationException(message);
+            }
+
+            Log.Warning("{Message}", message);
+        }
+    }
 
     // SQLite defaults to the rollback journal, which serialises every commit behind an
     // fsync. With one writer per active match that turns into seconds of latency, so the

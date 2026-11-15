@@ -519,17 +519,48 @@ Sunucu tarafı:
 - Migration'lar: Development'ta otomatik; Production'da `--migrate` bayrağı veya
   ayrı script ile (otomatik migration canlıda önerilmez).
 
-## 11. Gerçek zamanlı gruplar ve seyirci hazırlığı
+## 11. Gerçek zamanlı gruplar ve seyirci
 
 - Maç başına bir **application-managed group**: `match:{matchId}`.
 - Grup anahtarı `playerId`; oyuncu istemcileri `Client` (receiver) olarak eklenir.
-- Oyuncu mesajlarından ayrı bir **olay yayını** arayüzü:
-  `ISpectatorBroadcaster` (sunucu içi) ve `ISpectatorReceiver` (Contracts).
-- Yayın gecikmesi: `Spectator:BroadcastDelayMs` (varsayılan 0; seyirci modunda
-  örneğin 5000 ms). Gecikmeli yayın, maç aktöründen bağımsız bir kuyruk ile yapılır;
-  oyuncu mesajlarını geciktirmez.
-- Aşama 1'de seyirci **katılımı uygulanmaz**; yalnızca arayüz ve grup altyapısı hazır
-  bırakılır. Aşama 2'de `ISpectatorHub` ve yetki kontrolü eklenir.
+- **Aşama 2'de uygulandı**: seyirci grubu maç grubundan ayrıdır
+  (`SpectatorGroupRegistry`, `spectators:{matchId}`). Seyirci canlı olay **almaz**.
+- `GroupMatchNotifier.MatchEvent` her olayı önce maç grubuna canlı yayınlar, sonra
+  `SpectatorBroadcastService.Enqueue` ile gecikmeli kuyruğa bırakır.
+- Gecikme `Spectator:BroadcastDelayMs` (varsayılan 30 000 ms) ve **tur süresinden küçük
+  olamaz** (`SpectatorOptionsValidator`, ADR-031) — böylece seyirci bilgiyi oturan
+  oyuncuya iletemez.
+- Gecikmeli yayın `Task.Run` + `Task.Delay` ile yapılır; maç aktörünü **bloklamaz**,
+  istisna fırlatmaz, seyirci yoksa hiç çalışmaz.
+- `MatchFinished` / `MatchAborted` olayında akış `OnSpectatorMatchEnded` ile kapanır.
+
+## 11.1 Aşama 2 bileşen haritası
+
+| Bileşen | Sorumluluk | Ömür |
+| --- | --- | --- |
+| `ChatChannelId` | Kanal kimliği ayrıştırma/normalize (yapısal, yetki türetir) | statik |
+| `ChatRateLimiter` | Oyuncu+kanal token bucket + oyuncu başına 60 sn pencere | singleton |
+| `ChatGroupRegistry` | Kanal üyeliği + gönderen hariç fan-out (MagicOnion grubu **değil**) | singleton |
+| `ChatWritePipeline` | Kanal başına aktör; `Chat:BatchWindowMs` birleştirme; boşluksuz `Sequence` | singleton |
+| `ChatService` | Yetki, filtre, susturma, DM teslim satırları | scoped |
+| `ChatRoomSeeder` | `Chat:Rooms` yapılandırmasını DB'ye tohumlar; kaldırılan oda **silinmez**, kapatılır | hosted |
+| `ChatRetentionService` | 6 saatte bir tür bazlı saklama süresi temizliği | hosted |
+| `SocialService` | Arkadaş/engel/koşullar; `IsBlockedEitherWayAsync` paylaşılan yardımcı | scoped |
+| `SocialGroupRegistry` | Sosyal olay fan-out | singleton |
+| `PresenceService` | `Social:PresenceDebounceMs` ile geciktirilmiş presence yayını | singleton |
+| `ReportService` | Şikâyet + otomatik gizleme eşiği | scoped |
+| `SpectatorGroupRegistry` | Maç başına seyirci kümesi + oyuncu→maç ters indeksi | singleton |
+| `SpectatorBroadcastService` | Gecikmeli yayın kuyruğu (bloklamaz) | singleton |
+| `SpectatorService` | Canlı maç listesi, katılma yetkisi/limitleri | scoped |
+| `SeasonService` | Sezon açma/kapatma, yumuşak sıfırlama, `FinalRank` | scoped |
+| `LeaderboardSnapshotService` | `Leaderboard:SnapshotIntervalSeconds` ile snapshot yenileme | hosted |
+| `LeaderboardService` | Yalnızca materyalize snapshot'tan okur | scoped |
+| `PlayerHubBase` | 4 yeni hub'ın ortak kimlik/hız/supersede davranışı | — |
+
+**Neden `ChatGroupRegistry` MagicOnion grubu değil?** MagicOnion `IGroup` gönderen
+hariç yayın ve canlı üye sayısı sunmaz; ayrıca grup üyeliği bağlantıya bağlıdır ve
+kopmada kaybolur. Sohbet üyeliği oyuncu kimliğine bağlı olmalı, bu yüzden kendi
+registry'miz kullanılır (ADR-027).
 
 ## 12. Hazır kısa mesaj / emoji
 
@@ -570,23 +601,31 @@ Sunucu tarafı:
 - **Yedekleme**: `scripts/backup.ps1` → `Backgammon.Server.exe --backup <path>` →
   `VACUUM INTO`; WAL checkpoint. Geri yükleme adımları `RUNBOOK.md`'de.
 
-## 15. Aşama 2 genişleme noktaları
+## 15. Aşama 2 — sosyal özellikler (uygulandı)
 
 > **Ayrıntılı tasarım ve veri modeli: [`STAGE2-SOCIAL.md`](STAGE2-SOCIAL.md).**
-> Bu bölüm yalnızca özet ve genişleme noktalarının listesidir.
+> Tel formatı: [`PROTOCOL.md`](PROTOCOL.md) §9–§13.
 
-Aşama 1 mimarisi aşağıdakileri kırmadan karşılar:
+Aşama 1 mimarisi aşağıdakileri **kırmadan** karşıladı; hepsi sunucu tarafında uygulandı:
 
-- **Serbest metin chat**: `IChatHub` + `ChatMessageEntity` + küfür filtresi arayüzü
-  (`IContentFilter`). Maç grubundan ayrı oda grupları.
-- **Mesaj bırakma**: `OfflineMessageEntity`; oyuncu çevrimdışıyken kuyruğa alınır,
-  `HelloAsync` sonrası teslim edilir.
-- **Arkadaş listesi**: `FriendshipEntity`; ayrı `IFriendsService`.
-- **Seyirci modu**: `ISpectatorHub` + gecikmeli yayın kuyruğu; maç grubuna read-only
-  üyelik.
-- **Sıralama/lig**: `RatingHistory` + `LeaderboardService`; SQLite/PostgreSQL indeksleri.
-- **Raporlama/engelleme**: `ReportEntity`, `BlockedPlayerEntity`; Google Play kullanıcı
-  içeriği politikası için gerekli uç noktalar.
+| Özellik | Uygulama |
+| --- | --- |
+| Serbest metin sohbet | `IChatHub` + `ChatMessageEntity` + `IContentFilter` (Rules içinde) |
+| Mesaj bırakma | `MessageDeliveryEntity`; alıcı çevrimdışıysa satır yazılır, `GetPendingMessagesAsync` ile teslim |
+| Arkadaş listesi | `FriendshipEntity` + `ISocialHub` |
+| Engelleme | `BlockEntity`; eşleşme, DM ve seyirciyi de kapatır |
+| Raporlama | `ReportEntity` + `Moderation:AutoHideReportThreshold` |
+| Seyirci modu | `ISpectatorHub` + `SpectatorBroadcastService` (gecikmeli, ayrı grup) |
+| Sıralama/lig | `SeasonEntity`, `PlayerSeasonStatEntity`, `LeaderboardSnapshotEntity` + `ILeaderboardHub` |
+| Küfür filtresi | `Backgammon.Rules.Social.IContentFilter` — **kural kütüphanesinde**, çünkü istemci de aynı sonucu üretmeli |
+
+**Aşama 1'e dokunulmayan noktalar:** maç aktörü, zar/hamle doğrulama, oturum kurtarma,
+`IBackgammonHub` sözleşmesi. Sohbet ve sosyal çağrılar ayrı hub'larda olduğu için
+reddedilen bir sohbet mesajı canlı maçı hiçbir şekilde etkilemez (ADR-027).
+
+**Bilinçli erteleme:** `Backgammon.Client` (UI'dan bağımsız istemci kütüphanesi) Aşama 2
+hub'larını **henüz sarmalamıyor**; sözleşmeler hazır, istemci sarmalayıcıları Unity
+entegrasyonuyla birlikte ele alınacak. Bu, sunucu tarafını kilitlemez.
 
 ## 16. Riskler ve açık sorular
 
@@ -608,6 +647,11 @@ Aşama 1 mimarisi aşağıdakileri kırmadan karşılar:
 | R14 | **Tek yedek nesli, aynı fiziksel diskte** | Veri kaybı | **KISMEN KAPANDI (2026-11-15)**: `BG-Backup-All` her gün 03:45'te SQL + MailEnable + IIS + DNS + oyun DB'sini yedekler (161 MB, tek set `C:\Backups\Current`, staging + atomik yer değiştirme, SHA256 manifest, `Restore-All.ps1 -Verify`). **Kalan risk:** (a) yalnızca **tek nesil** var — 24 saat içinde fark edilmeyen bozulmada geri dönülecek ikinci yedek yok; (b) yedekler aynı diskte, disk arızası/fidye hem canlı veriyi hem yedeği siler; (c) yedekler şifrelenmemiş. Saha dışı kopya kullanıcı talimatıyla **kapsam dışı** (2026-11-15). `DECISIONS.md` ADR-025. |
 | R15 | ~~**WinRM 5985 (HTTP)** internete açık~~ → **ÇÖZÜLDÜ**: geniş kurallar devre dışı, yalnızca `BG-WinRM-5985-AdminOnly` (`RemoteAddress=31.206.125.4`) etkin | Yok | `RUNBOOK.md` §2.9, `DECISIONS.md` ADR-019 karar 13 |
 | R16 | ~~**`korsanski` catch-all kendinden imzalı sertifika**~~ → **ÇÖZÜLDÜ**: gerçek Let's Encrypt sertifikası (`AD56A1DB…`) alındı, `*:443:` catch-all ve `0.0.0.0!443` varsayılan bağlaması kaldırıldı, eski kendinden imzalı sertifika silindi. Tüm SSL bağlamaları SNI tabanlı | Yok | `RUNBOOK.md` §2.8(6), `DECISIONS.md` ADR-019 karar 12 |
+| R17 | **Sohbet sıra numarası bellekte tutuluyor** (`ChatWritePipeline.NextSequence`); sunucu yeniden başlarsa `MAX(Sequence)`'dan tohumlanır | Aynı kanalda eşzamanlı iki süreç yazarsa çakışma | Tek süreç varsayımı belgeli; çok örnekli dağıtımda kanal başına dağıtık kilit veya DB sequence gerekir. Bugün tek örnek çalışıyor |
+| R18 | **`ChatGroupRegistry` ve `SpectatorGroupRegistry` süreç içi** | Ölçek-out'ta üyeler bölünür | Tek örnek mimarisi; ölçek-out gerekirse Redis backplane. `DECISIONS.md` ADR-027 |
+| R19 | **Seyirci gecikmesi `Task.Delay` ile bellekte** | Sunucu yeniden başlarsa bekleyen gecikmeli olaylar kaybolur | Kabul edildi: seyirci akışı en iyi çaba; yeniden bağlanan seyirci `JoinAsync` ile taze snapshot alır |
+| R20 | **`IContentFilter` yer tutucu** (8 kelimelik maske listesi) | Gerçek küfür/nefret söylemi filtresi yok | Arayüz `Backgammon.Rules` içinde; gerçek filtre adaptörle bağlanacak. Google Play yayını öncesi **zorunlu** |
+| R21 | **`Backgammon.Client` Aşama 2 hub'larını sarmalamıyor** | Unity tarafı hazır değil | Sözleşmeler sabit; istemci sarmalayıcıları Unity entegrasyon adımında eklenecek. Sunucu tarafı bloke değil |
 
 ## 17. Kaynaklar
 

@@ -73,11 +73,57 @@ namespace Backgammon.Contracts.Protocol
         /// <summary>The submitted dice do not match the dice the server rolled.</summary>
         DiceMismatch = 4009,
 
-        // ---- 5xxx: chat -------------------------------------------------------
+        // ---- 5xxx: quick chat (Stage 1) ---------------------------------------
         /// <summary>The quick-chat identifier is not in the catalogue.</summary>
         UnknownQuickChatId = 5000,
         /// <summary>Quick chat is only allowed inside an active match.</summary>
         ChatNotAllowed = 5001,
+
+        // ---- 6xxx: free-text chat (Stage 2) -----------------------------------
+        /// <summary>The channel does not exist or the caller may not access it.</summary>
+        ChatChannelNotFound = 6000,
+        /// <summary>The caller exceeded the chat rate limit.</summary>
+        ChatRateLimited = 6001,
+        /// <summary>The caller is muted and may not send chat messages.</summary>
+        ChatMuted = 6002,
+        /// <summary>The message body is empty, too long, contains a link or control characters.</summary>
+        ChatContentInvalid = 6003,
+        /// <summary>The content filter rejected the message.</summary>
+        ChatContentRejected = 6004,
+        /// <summary>The user-content terms have not been accepted at the required version.</summary>
+        TermsNotAccepted = 6005,
+        /// <summary>The room is at capacity.</summary>
+        ChatChannelFull = 6006,
+
+        // ---- 7xxx: social graph (Stage 2) -------------------------------------
+        /// <summary>A friend request cannot be sent to yourself.</summary>
+        FriendSelfNotAllowed = 7000,
+        /// <summary>A block between the two players makes the operation impossible.</summary>
+        FriendBlocked = 7001,
+        /// <summary>The friend list is full.</summary>
+        FriendLimitReached = 7002,
+        /// <summary>Too many pending outgoing friend requests.</summary>
+        FriendRequestLimitReached = 7003,
+        /// <summary>The friend request does not exist or has already been answered.</summary>
+        FriendRequestNotFound = 7004,
+        /// <summary>Direct messages are only allowed between friends.</summary>
+        NotFriends = 7005,
+
+        // ---- 8xxx: reports and spectators (Stage 2) ---------------------------
+        /// <summary>The caller already reported this target.</summary>
+        ReportDuplicate = 8000,
+        /// <summary>The caller exceeded the report rate limit.</summary>
+        ReportRateLimited = 8001,
+        /// <summary>The reported target does not exist.</summary>
+        ReportTargetNotFound = 8002,
+        /// <summary>Spectating is disabled on this server.</summary>
+        SpectatorDisabled = 8100,
+        /// <summary>The match is not live, so it cannot be spectated.</summary>
+        SpectatorMatchNotLive = 8101,
+        /// <summary>A spectator limit was reached.</summary>
+        SpectatorLimitReached = 8102,
+        /// <summary>Spectating this match is not allowed (block or authorization).</summary>
+        SpectatorNotAllowed = 8103,
 
         // ---- 9xxx: server -----------------------------------------------------
         /// <summary>An unexpected server-side failure occurred. Details are logged, not returned.</summary>

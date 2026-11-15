@@ -26,11 +26,12 @@ secrets.json
 .env
 .env.*
 
-# Local data and logs
-Data/
-data/
-logs/
-log/
+# Local data and logs (runtime only — anchored to the repo root so that
+# source folders such as src/Backgammon.Server/Data are still tracked)
+/Data/
+/data/
+/logs/
+/log/
 *.db
 *.db-wal
 *.db-shm

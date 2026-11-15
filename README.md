@@ -4,8 +4,9 @@ Online tavla oyunu için **otoriter (server-authoritative)** sunucu altyapısı.
 ASP.NET Core + MagicOnion (gRPC/HTTP2 + MessagePack). İstemci Unity/C# (Android,
 Google Play hedefli).
 
-> **Durum: Aşama 0 tamamlandı.** Bu depoda şu an yalnızca dokümanlar ve derleme/
-> paket yapılandırması var. Üretim kodu Aşama 1'de yazılacak.
+> **Durum: Aşama 1 ve Aşama 2 (sunucu tarafı) tamamlandı.** 144 test yeşil,
+> derleme 0 uyarı. Aşama 2 sosyal özellikleri (sohbet, arkadaş/engel/şikâyet,
+> seyirci, sıralama) sunucuda çalışıyor; Unity istemcisi henüz yok.
 
 ---
 
@@ -19,6 +20,7 @@ Google Play hedefli).
 - [Sırlar](#sırlar)
 - [Gerçek tavla motoru ve bot adaptörü](#gerçek-tavla-motoru-ve-bot-adaptörü)
 - [Dokümanlar](#dokümanlar)
+- [Yedekleme (canlı sunucu)](#yedekleme-canlı-sunucu)
 - [Testler](#testler)
 - [Lisans](#lisans)
 
@@ -52,15 +54,19 @@ BackgammonServer/
 │   ├── PROTOCOL.md
 │   ├── DECISIONS.md
 │   ├── RUNBOOK.md
+│   ├── STAGE2-SOCIAL.md
 │   ├── UNITY_INTEGRATION.md
 │   └── PRIVACY.md
 ├── scripts/                        # servis kurulum, yedekleme
 │   └── backup/                     # Backup-All / Install-BackupTask / Restore-All
 ├── src/
 │   ├── Backgammon.Contracts/       # netstandard2.1 — hub arayüzleri, DTO'lar
-│   ├── Backgammon.Rules/           # netstandard2.1 — IGameRules, IBotBrain
+│   ├── Backgammon.Rules/           # netstandard2.1 — IGameRules, IBotBrain, IContentFilter
 │   ├── Backgammon.Client/          # netstandard2.1 — UI'dan bağımsız istemci
 │   ├── Backgammon.Server/          # net10.0 — ASP.NET Core + MagicOnion
+│   │   ├── Auth/  Chat/  Data/  Hubs/  Infrastructure/
+│   │   ├── Leaderboard/  Matches/  Matchmaking/  Services/  Social/  Spectator/
+│   │   └── Data/Migrations/        # EF Core baseline (InitialSchema)
 │   └── Backgammon.TestClient/      # net10.0 — konsol senaryo istemcisi
 └── tests/
 	└── Backgammon.Tests/           # net10.0 — xUnit birim + entegrasyon
@@ -301,6 +307,19 @@ seçilir. Yer tutucudan gerçeğe geçiş **tek satırlık DI kaydı** ile olur.
 | [`docs/PRIVACY.md`](docs/PRIVACY.md) | KVKK veri envanteri ve saklama süreleri |
 | [`docs/STAGE2-SOCIAL.md`](docs/STAGE2-SOCIAL.md) | Aşama 2 tasarımı: sohbet, filtre, rapor/engel, arkadaş, seyirci, lig + veri modeli |
 
+### Hub'lar
+
+| Hub | Aşama | Amaç |
+| --- | --- | --- |
+| `IAuthService` (unary) | 1 | Misafir girişi, token yenileme, hesap silme |
+| `IBackgammonHub` | 1 | Eşleşme, maç, hamle, snapshot, kısa mesaj |
+| `IChatHub` | 2 | Serbest metin sohbet (maç / oda / DM) |
+| `ISocialHub` | 2 | Arkadaş, engel, şikâyet, koşullar, presence |
+| `ISpectatorHub` | 2 | Gecikmeli seyirci yayını |
+| `ILeaderboardHub` | 2 | Sıralama ve sezon |
+
+Tel formatı: [`docs/PROTOCOL.md`](docs/PROTOCOL.md) §9–§13.
+
 ---
 
 ## Yedekleme (canlı sunucu)
@@ -329,7 +348,9 @@ Ayrıntı: [`docs/RUNBOOK.md`](docs/RUNBOOK.md) §6, karar: `DECISIONS.md` ADR-0
 | Tür | Kapsam | Nerede |
 | --- | --- | --- |
 | Birim | Kural sözleşmesi, maç durum makinesi, idempotent hamle, eski sürüm, geçersiz hamle, kimlik/hız sınırı | `tests\Backgammon.Tests` |
+| Birim (Aşama 2) | Kanal kimliği dilbilgisi, içerik filtresi, lig kademesi, sohbet hız sınırı, batch/sıra, arkadaş/engel/şikâyet servisleri, seyirci gecikmesi, şema sürüklenmesi | `tests\Backgammon.Tests` |
 | Entegrasyon | Gerçek sunucu sürecine karşı: iki istemci eşleşme + maç, kopma/geri dönme, hükmen, bot, yavaş bot, yeniden başlatma | `tests\Backgammon.Tests` |
+| Entegrasyon (Aşama 2) | Gerçek sunucuya karşı: sohbet (maç/oda/DM), arkadaşlık, engel, şikâyet, seyirci katılımı, sıralama | `tests\Backgammon.Tests` |
 | Konsol | Tüm senaryolar `PASS`/`FAIL` (kabul kanıtı) | `src\Backgammon.TestClient` |
 | Yük | 200 eşzamanlı maç (400 bağlantı), rastgele kopmalar | `--scenario load-200` |
 
@@ -338,9 +359,9 @@ dotnet test
 dotnet run --project src\Backgammon.TestClient -- --scenario all
 ```
 
-`dotnet test` 73 test çalıştırır (66 birim + 7 entegrasyon). Entegrasyon testleri
-gerçek `Backgammon.Server` sürecini başlatır, bu yüzden toplam süre ~40 s'dir.
-Konsol istemci senaryoları ayrıca korunur; `--scenario all` 10 senaryoyu
+`dotnet test` **144 test** çalıştırır (131 birim + 13 entegrasyon). Entegrasyon
+testleri gerçek `Backgammon.Server` sürecini başlatır, bu yüzden toplam süre
+~35 s'dir. Konsol istemci senaryoları ayrıca korunur; `--scenario all` 10 senaryoyu
 sırayla çalıştırır (~3,5 dk).
 
 ---

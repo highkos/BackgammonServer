@@ -65,6 +65,9 @@ namespace Backgammon.Server.Matches
 
         public int ActiveMatchCount => _sessions.Count;
 
+        /// <summary>Snapshot of the live sessions, for read-only consumers such as the spectator list.</summary>
+        public IReadOnlyCollection<MatchSession> ActiveSessions => _sessions.Values.ToList();
+
         /// <summary>Creates a fresh match, starts it and rolls the opening dice.</summary>
         public async Task<MatchSession> CreateMatchAsync(PlayerDto white, PlayerDto black, CancellationToken cancellationToken)
         {

@@ -85,6 +85,8 @@ namespace Backgammon.Tests.Support
 
         public MatchRepository Repository { get; }
 
+        public IDbContextFactory<BackgammonDbContext> Factory => _factory;
+
         public BackgammonDbContext CreateContext()
         {
             return _factory.CreateDbContext();
@@ -103,7 +105,9 @@ namespace Backgammon.Tests.Support
             var factory = new PooledFactory(options);
             using (var db = factory.CreateDbContext())
             {
-                db.Database.EnsureCreated();
+                // Migrate rather than EnsureCreated so every unit test run exercises the real
+                // migration path; a model/migration drift then fails the suite immediately.
+                db.Database.Migrate();
             }
 
             var repository = new MatchRepository(

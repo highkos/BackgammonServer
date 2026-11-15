@@ -1,7 +1,19 @@
 # Backgammon Server — Protokol
 
-> Durum: **Aşama 0 taslağı**. Aşama 1'de `Backgammon.Contracts` içinde birebir
-> uygulanacak tel formatı. Sürüm: `ProtocolVersion.Current = 1`.
+> Durum: **Aşama 1 + Aşama 2 uygulandı**. `Backgammon.Contracts` içindeki tel formatının
+> tek doğruluk kaynağı bu belgedir. Sürüm: `ProtocolVersion.Current = 2`
+> (`MinimumSupported = 1`).
+
+Hub'lar:
+
+| Hub | Aşama | Bölüm |
+| --- | --- | --- |
+| `IAuthService` (unary) | 1 | §3.1 |
+| `IBackgammonHub` | 1 | §4 |
+| `IChatHub` | 2 | §10 |
+| `ISocialHub` | 2 | §11 |
+| `ISpectatorHub` | 2 | §12 |
+| `ILeaderboardHub` | 2 | §13 |
 
 ## 1. Taşıma katmanı
 
@@ -417,30 +429,58 @@ MagicOnion aynı hub bağlantısındaki çağrıları sırayla işler; yine de i
 | Kod | Ad | HTTP/gRPC eşlemesi | Açıklama |
 | --- | --- | --- | --- |
 | 0 | `None` | OK | Hata yok |
-| 1000 | `InvalidRequest` | InvalidArgument | Alan/format hatası |
-| 1001 | `Unauthorized` | Unauthenticated | Token yok/geçersiz |
-| 1002 | `Forbidden` | PermissionDenied | Yetki yok |
-| 1003 | `NotFound` | NotFound | Kayıt yok |
-| 1004 | `Conflict` | AlreadyExists | Çakışma |
-| 1005 | `RateLimited` | ResourceExhausted | Hız sınırı |
-| 1006 | `ProtocolVersionMismatch` | FailedPrecondition | Sürüm uyumsuz |
-| 1007 | `MessageTooLarge` | ResourceExhausted | Boyut sınırı |
-| 1008 | `SessionReplaced` | Aborted | Aynı hesap başka cihazdan bağlandı |
-| 2000 | `MatchNotFound` | NotFound | Maç yok |
-| 2001 | `MatchNotActive` | FailedPrecondition | Maç aktif değil |
-| 2002 | `NotYourTurn` | FailedPrecondition | Sıra sende değil |
-| 2003 | `StaleStateVersion` | FailedPrecondition | Eski sürüm; snapshot gönderildi |
-| 2004 | `InvalidMove` | InvalidArgument | Kurala aykırı hamle |
-| 2005 | `TurnAlreadySubmitted` | AlreadyExists | Sıra zaten işlendi |
-| 2006 | `MatchFull` | ResourceExhausted | Maç dolu |
-| 2007 | `AlreadyInQueue` | AlreadyExists | Kuyrukta |
-| 2008 | `NotInQueue` | NotFound | Kuyrukta değil |
-| 2009 | `OpponentDisconnected` | FailedPrecondition | Rakip kopuk |
-| 2010 | `MatchEnded` | FailedPrecondition | Maç bitti |
-| 2011 | `NotParticipant` | PermissionDenied | Oyuncu maçta değil |
-| 3000 | `QuickChatRateLimited` | ResourceExhausted | Kısa mesaj hız sınırı |
-| 3001 | `QuickChatInvalidId` | InvalidArgument | Tanımsız kimlik |
+| 1000 | `Unauthenticated` | Unauthenticated | Token yok |
+| 1001 | `InvalidToken` | Unauthenticated | Token bozuk/süresi geçmiş/imza hatalı |
+| 1002 | `AccountNotFound` | Unauthenticated | Token'daki hesap yok |
+| 1003 | `AccountDisabled` | PermissionDenied | Hesap yasaklı/oyuna kapalı |
+| 1004 | `InvalidDisplayName` | InvalidArgument | Görünen ad doğrulaması başarısız |
+| 1005 | `DisplayNameTaken` | AlreadyExists | Görünen ad alınmış |
+| 1006 | `InvalidDeviceId` | InvalidArgument | Cihaz kimliği yok/bozuk |
+| 1007 | `SessionSuperseded` | Aborted | Aynı hesap başka cihazdan bağlandı |
+| 2000 | `ProtocolVersionMismatch` | FailedPrecondition | Sürüm uyumsuz |
+| 2001 | `InvalidRequest` | InvalidArgument | Alan/format hatası |
+| 2002 | `MessageTooLarge` | ResourceExhausted | Boyut sınırı |
+| 2003 | `RateLimited` | ResourceExhausted | Hız sınırı |
+| 2004 | `NotAMatchParticipant` | PermissionDenied | Oyuncu maçta değil |
+| 2005 | `NotInMatch` | FailedPrecondition | Oyuncu maça bağlı değil |
+| 3000 | `AlreadyQueued` | AlreadyExists | Kuyrukta |
+| 3001 | `NotQueued` | NotFound | Kuyrukta değil |
+| 3002 | `AlreadyInMatch` | AlreadyExists | Zaten aktif maçta |
+| 3003 | `MatchmakingDisabled` | FailedPrecondition | Eşleşme kapalı |
+| 4000 | `MatchNotFound` | NotFound | Maç yok |
+| 4001 | `MatchFinished` | FailedPrecondition | Maç bitti |
+| 4002 | `MatchAborted` | FailedPrecondition | Maç iptal edildi |
+| 4003 | `NotYourTurn` | FailedPrecondition | Sıra sende değil |
+| 4004 | `IllegalMove` | InvalidArgument | Kurala aykırı hamle |
+| 4005 | `StaleStateVersion` | FailedPrecondition | Eski sürüm; snapshot gönderildi |
+| 4006 | `TurnTimedOut` | FailedPrecondition | Tur süresi doldu |
+| 4007 | `TimePoolExhausted` | FailedPrecondition | Toplam süre havuzu bitti |
+| 4008 | `OpponentDisconnected` | FailedPrecondition | Rakip kopuk; oyun beklemede |
+| 4009 | `DiceMismatch` | InvalidArgument | İstemcinin zarları sunucununkiyle uyuşmuyor |
+| 5000 | `UnknownQuickChatId` | InvalidArgument | Tanımsız kısa mesaj kimliği |
+| 5001 | `ChatNotAllowed` | FailedPrecondition | Kısa mesaj yalnızca aktif maçta |
+| 6000 | `ChatChannelNotFound` | NotFound | Kanal yok veya erişim yetkisi yok |
+| 6001 | `ChatRateLimited` | ResourceExhausted | Sohbet hız sınırı |
+| 6002 | `ChatMuted` | PermissionDenied | Oyuncu susturulmuş |
+| 6003 | `ChatContentInvalid` | InvalidArgument | Boş/uzun/kontrol karakterli gövde |
+| 6004 | `ChatContentRejected` | InvalidArgument | İçerik filtresi reddetti |
+| 6005 | `TermsNotAccepted` | FailedPrecondition | Kullanıcı içeriği koşulları kabul edilmemiş |
+| 6006 | `ChatChannelFull` | ResourceExhausted | Oda kapasitesi dolu |
+| 7000 | `FriendSelfNotAllowed` | InvalidArgument | Kendine arkadaşlık isteği |
+| 7001 | `FriendBlocked` | PermissionDenied | Taraflardan biri diğerini engellemiş |
+| 7002 | `FriendLimitReached` | ResourceExhausted | Arkadaş listesi dolu |
+| 7003 | `FriendRequestLimitReached` | ResourceExhausted | Bekleyen istek sınırı |
+| 7004 | `FriendRequestNotFound` | NotFound | İstek yok veya yanıtlanmış |
+| 7005 | `NotFriends` | PermissionDenied | Doğrudan mesaj yalnızca arkadaşlar arasında |
+| 8000 | `ReportDuplicate` | AlreadyExists | Aynı hedef için tekrar şikâyet |
+| 8001 | `ReportRateLimited` | ResourceExhausted | Şikâyet hız sınırı |
+| 8002 | `ReportTargetNotFound` | NotFound | Şikâyet hedefi yok |
+| 8100 | `SpectatorDisabled` | FailedPrecondition | Seyirci modu kapalı |
+| 8101 | `SpectatorMatchNotLive` | FailedPrecondition | Maç canlı değil |
+| 8102 | `SpectatorLimitReached` | ResourceExhausted | Seyirci limiti aşıldı |
+| 8103 | `SpectatorNotAllowed` | PermissionDenied | Bu maçı izleme yetkisi yok |
 | 9000 | `InternalError` | Internal | Beklenmeyen hata; detay sızdırılmaz |
+| 9001 | `ServerShuttingDown` | Unavailable | Sunucu kapanıyor |
 
 Kurallar:
 
@@ -506,32 +546,168 @@ Kurallar:
 - Kullanıcı oyundan ayrıldıysa istemci otomatik yeniden bağlanmayı durdurur ve
   `LeaveMatchAsync`/`ResignAsync` çağırır.
 
-## 9. Seyirci protokolü (Aşama 2 için yer)
+## 9. Aşama 2 hub'ları — genel kurallar
 
-Aşama 1'de uygulanmaz; sözleşme yeri ayrılır. Ayrıntılı tasarım
-(gecikmeli yayın, limitler, görünürlük matrisi): [STAGE2-SOCIAL.md](STAGE2-SOCIAL.md) §10.
+Aşama 2 dört yeni `StreamingHub` ekler. Hepsi `IBackgammonHub`'dan **ayrıdır** ve aynı
+gRPC bağlantısı üzerinde farklı hub tipleri olarak çalışır (MagicOnion her hub için ayrı
+bir `Service` yolu üretir; istemci aynı `GrpcChannel`'ı paylaşabilir).
 
-```csharp
-public interface ISpectatorHub : IStreamingHub<ISpectatorHub, ISpectatorReceiver>
-{
-	ValueTask<SpectatorJoinResult> JoinAsSpectatorAsync(SpectatorJoinRequest request);
-	ValueTask LeaveSpectatorAsync(LeaveSpectatorRequest request);
-}
+| Hub | Amaç | Neden ayrı |
+| --- | --- | --- |
+| `IChatHub` | Serbest metin sohbet | Farklı yaşam döngüsü, farklı hız sınırı; reddedilen sohbet maçı etkilememeli (ADR-027) |
+| `ISocialHub` | Arkadaş/engel/şikâyet/koşullar | Nadir çağrılar; sohbetin hız bütçesini paylaşmamalı |
+| `ISpectatorHub` | Gecikmeli izleme | Salt-okunur; oyuncu metotlarını çağıramaz (ADR-031) |
+| `ILeaderboardHub` | Sıralama/lig | Periyodik snapshot'tan okur; yoklanması güvenli (ADR-032) |
 
-public interface ISpectatorReceiver
-{
-	void OnSpectatorSnapshot(SpectatorSnapshotNotification notification);
-	void OnSpectatorEvent(SpectatorEventNotification notification);
-	void OnSpectatorMatchEnded(SpectatorMatchEndedNotification notification);
-}
-```
+Ortak davranış (`PlayerHubBase`):
 
-- Maç grubu `match:{matchId}`; seyirci ayrı bir `spectators:{matchId}` grubuna eklenir.
-- Oyuncu olayları ile seyirci olayları ayrı yayınlanır.
-- `Spectator:BroadcastDelayMs` kadar gecikmeli yayın; oyuncu mesajlarını etkilemez.
-- Seyirci, oyuncu metotlarını çağıramaz; yalnızca read-only receiver alır.
+- Kimlik **her çağrıda** JWT'den yeniden çözülür; istemci kendi `PlayerId`'sini gönderemez.
+- Aynı hesabın ikinci bağlantısı eskisini `SessionSuperseded` (1007) ile düşürür.
+- Bağlantı başına token-bucket hız sınırı: `Limits:CallsPerSecond` / `Limits:Burst`.
+- Tüm hatalar §7.1 tel formatında döner; yığın izi sızmaz.
 
-## 10. Limitler
+## 10. `IChatHub`
+
+### 10.1 Kanal kimliği dilbilgisi
+
+Kanal kimliği **yapısaldır**; sunucu üyeliği her çağrıda kimlikten yeniden türetir.
+İstemci uydurduğu bir kimlikle yetkisini genişletemez.
+
+| Tür | Biçim | Üyelik kuralı |
+| --- | --- | --- |
+| `Match` (0) | `match:{matchId}` | Yalnızca o maçta oturan iki oyuncu |
+| `Room` (1) | `room:{roomId}` | Satır var ve `IsEnabled = true` |
+| `Direct` (2) | `dm:{küçükPlayerId}:{büyükPlayerId}` | İki taraf da katılımcı **ve** kabul edilmiş arkadaş **ve** karşılıklı engel yok |
+
+- Segmentler `[A-Za-z0-9_-]{1,64}`; toplam kimlik ≤ 160 karakter.
+- DM kimliği **sıralı** normalize edilir (ordinal sort), böylece iki taraf aynı kanalı üretir.
+- Biçime uymayan her kimlik `ChatChannelNotFound` (6000) döner — "yetkin yok" ile "yok"
+  ayrımı yapılmaz, böylece kanal varlığı sızdırılmaz.
+
+### 10.2 Metotlar
+
+| Metot | İstek | Yanıt | Notlar |
+| --- | --- | --- | --- |
+| `HelloAsync` | — | `HelloResultDto` | Bağlandıktan sonra ilk çağrı; bekleyen sayaçlar + koşul durumu |
+| `SendMessageAsync` | `SendMessageRequest` | `SendMessageResultDto` | `ClientMessageId` ile idempotent |
+| `GetMessagesAsync` | `GetMessagesRequest` | `GetMessagesResultDto` | `AfterSequence`'dan sonrasını doldurur (gap backfill) |
+| `JoinChannelAsync` | `JoinChannelRequest` | `ChannelMembersDto` | Oda kanalına katılır, üye listesini döner |
+| `LeaveChannelAsync` | `LeaveChannelRequest` | — | Idempotent |
+| `ListRoomsAsync` | — | `ChatRoomsDto` | Yapılandırılmış odalar + canlı üye sayısı |
+| `GetPendingMessagesAsync` | `GetPendingMessagesRequest` | `PendingMessagesResultDto` | Çevrimdışıyken biriken DM'ler |
+
+`SendMessageRequest` alanları: `ChannelId`, `ClientMessageId` (istemci GUID'i), `Content`.
+
+`SendMessageResultDto` alanları: `Message` (`ChatMessageDto`), `WasDuplicate`,
+`WasMasked` (içerik filtresi metni maskeleyerek kabul ettiyse `true`).
+
+`ChatMessageDto` alanları: `MessageId`, `ChannelId`, `ChannelKind`, `Sequence`
+(kanal başına boşluksuz artan), `SenderId`, `SenderDisplayName`, `Content` (filtrelenmiş
+nihai metin, biçimlendirme yok), `ServerTimeUnixMs`, `IsMine`.
+
+> **`IsMine` alıcıya göredir.** Sunucu fan-out kopyasını `viewerId = null` ile üretir;
+> yalnızca gönderenin kendi yanıtı `IsMine = true` taşır.
+
+### 10.3 Receiver (`IChatHubReceiver`)
+
+| Callback | Anlamı |
+| --- | --- |
+| `OnChatMessage(ChatMessageDto)` | Üye olunan kanalda kabul edilmiş yeni mesaj |
+| `OnChatMessageHidden(string channelId, string messageId)` | Moderasyon mesajı sonradan gizledi |
+| `OnChannelMembersChanged(ChannelMembersDto)` | Odada biri katıldı/ayrıldı |
+
+### 10.4 Gönderim hattı ve sıra numarası
+
+- Her kanal için **tek aktör** döngüsü vardır; yazmalar `Chat:BatchWindowMs`
+  (varsayılan 50 ms) penceresinde tek transaction'da birleştirilir (ADR-030).
+- `Sequence` kanal başına **boşluksuz** artar; başlangıç değeri `MAX(Sequence)`'dan tohumlanır.
+- Batch başarısız olursa sayaç sıfırlanır ve mesajlar istemciye hiç gönderilmemiş sayılır.
+- İstemci `Sequence` atlaması görürse `GetMessagesAsync(afterSequence)` çağırır.
+
+### 10.5 Yetki ve moderasyon
+
+- Gönderim öncesi sıra: kanal yetkisi → susturma (`ChatMuted`) → koşul kabulü
+  (`TermsNotAccepted`) → boyut/biçim (`ChatContentInvalid`) → içerik filtresi
+  (`ChatContentRejected`) → hız sınırı (`ChatRateLimited`).
+- Susturma: `Moderation:ViolationWindowMinutes` penceresindeki ihlal sayısı
+  `Moderation:MuteEscalation` kurallarıyla eşleşirse `MuteUntilUtc` yazılır.
+- Çevrimdışı DM: alıcı o anda `IChatHub`'a bağlı **değilse** `MessageDeliveryEntity`
+  satırı yazılır; bağlıysa yalnızca canlı yayın yapılır.
+
+## 11. `ISocialHub`
+
+| Metot | İstek | Yanıt | Hata kodları |
+| --- | --- | --- | --- |
+| `GetFriendsAsync` | — | `FriendListDto` | — |
+| `SendFriendRequestAsync` | `SendFriendRequest` | `FriendRequestDto` | 7000, 7001, 7002, 7003 |
+| `RespondFriendRequestAsync` | `RespondFriendRequest` | `FriendRequestDto` | 7004 |
+| `RemoveFriendAsync` | `RemoveFriendRequest` | — | Idempotent |
+| `BlockPlayerAsync` | `BlockPlayerRequest` | — | Arkadaşlığı ve bekleyen istekleri de düşürür |
+| `UnblockPlayerAsync` | `BlockPlayerRequest` | — | Arkadaşlığı geri getirmez |
+| `GetBlockedPlayersAsync` | — | `BlockedPlayersDto` | — |
+| `SubmitReportAsync` | `SubmitReportRequest` | `ReportResultDto` | 8000, 8001, 8002 |
+| `AcceptTermsAsync` | `AcceptTermsRequest` | `AcceptTermsResultDto` | — |
+| `SetPresenceVisibilityAsync` | `SetPresenceVisibilityRequest` | — | — |
+| `FindPlayerAsync` | `string displayName` | `PlayerSummaryDto?` | Tam eşleşme; bulunamazsa `null` |
+
+Receiver (`ISocialHubReceiver`): `OnFriendRequestReceived`, `OnFriendRequestAnswered`,
+`OnFriendRemoved`, `OnPresenceChanged`. Presence yayını `Social:PresenceDebounceMs`
+(varsayılan 1000 ms) ile geciktirilir ve taraflardan biri görünürlüğü kapattıysa hiç
+gönderilmez.
+
+`FriendListDto`: `Friends`, `PendingIncoming`, `PendingOutgoing` — hepsi `FriendRequestDto[]`.
+`FriendRequestDto`: `FriendshipId`, `PlayerId`, `DisplayName`, `Rating`, `Direction`
+(`Incoming`=0 / `Outgoing`=1), `Status` (`Pending`=0, `Accepted`=1, `Declined`=2,
+`Removed`=3, `Blocked`=4), `CreatedAtUnixMs`, `IsOnline`.
+
+`SubmitReportRequest`: `TargetType` (`Message`=0, `Player`=1, `Match`=2), `TargetId`,
+`Reason` (`Spam`=0 … `Other`=7), `Note` (≤ 500 karakter, opsiyonel).
+`Moderation:AutoHideReportThreshold` farklı şikâyetçiye ulaşınca mesaj otomatik gizlenir
+ve `OnChatMessageHidden` yayınlanır.
+
+## 12. `ISpectatorHub`
+
+| Metot | İstek | Yanıt | Hata kodları |
+| --- | --- | --- | --- |
+| `ListLiveMatchesAsync` | `ListLiveMatchesRequest` | `LiveMatchesDto` | 8100 |
+| `JoinAsync` | `SpectatorJoinRequest` | `SpectatorJoinResultDto` | 8100, 8101, 8102, 8103 |
+| `LeaveAsync` | `LeaveSpectatorRequest` | — | Idempotent |
+
+Receiver (`ISpectatorHubReceiver`): `OnSpectatorEvent(SpectatorEventDto)`,
+`OnSpectatorMatchEnded(SpectatorMatchEndedDto)`,
+`OnSpectatorCountChanged(string matchId, int spectatorCount)`.
+
+Kurallar:
+
+- Seyirci grubu maç grubundan **ayrıdır**; seyirci canlı olay almaz.
+- Her olay `Spectator:BroadcastDelayMs` kadar geciktirilir (`Task.Delay`, thread bloklamaz).
+  Doğrulayıcı `BroadcastDelayMs >= Match:TurnSeconds * 1000` şartını zorunlu kılar (ADR-031).
+- `JoinAsync` şunları reddeder: maçta oturan oyuncu, karşılıklı engel, oyuncu başına
+  `MaxWatchedMatchesPerPlayer` aşımı, maç başına `MaxSpectatorsPerMatch` aşımı,
+  `JoinPerMinute` aşımı.
+- `SpectatorSnapshotDto` bilinçli olarak `MatchSnapshotDto`'dan **dardır**: istemci sıra
+  numarası, kopma zamanlayıcısı ve sohbet yoktur.
+- `MatchFinished` / `MatchAborted` olayında akış `OnSpectatorMatchEnded` ile kapanır ve
+  seyirci gruptan çıkarılır.
+
+## 13. `ILeaderboardHub`
+
+| Metot | İstek | Yanıt |
+| --- | --- | --- |
+| `GetLeaderboardAsync` | `LeaderboardRequest` | `LeaderboardDto` |
+| `GetActiveSeasonAsync` | — | `SeasonInfoDto?` |
+
+- `LeaderboardRequest`: `Scope` (`Global`=0 / `Season`=1), `Limit` (varsayılan 100).
+- Yanıt **materyalize snapshot**'tan okunur; `LeaderboardSnapshotService` her
+  `Leaderboard:SnapshotIntervalSeconds` (varsayılan 60) saniyede bir yeniler (ADR-032).
+- `LeaderboardDto.Me` çağıranın kendi satırıdır ve sayfa dışında olsa bile doldurulur.
+- Botlar sıralamaya **girmez**.
+- `LeagueTier` `Backgammon.Rules.Social.LeagueTier` ile rating'ten türetilir; istemci
+  aynı kütüphaneyi kullandığı için aynı sonucu üretir.
+- Sezon: `Leaderboard:SeasonLengthDays` (varsayılan 90). Sezon kapanınca yumuşak sıfırlama
+  `(rating + 1200) / 2` uygulanır ve `FinalRank` yazılır.
+
+## 14. Limitler
 
 | Limit | Varsayılan | Yapılandırma |
 | --- | --- | --- |
@@ -544,20 +720,37 @@ public interface ISpectatorReceiver
 | IP başına bağlantı | 20 | `RateLimits:MaxConnectionsPerIp` |
 | Heartbeat (server→client) | 15 sn / 5 sn timeout | `MagicOnion:StreamingHubHeartbeat*` |
 | Heartbeat (client→server) | 15 sn / 5 sn timeout | `StreamingHubClientOptions` |
+| Sohbet mesaj uzunluğu | 500 karakter | `Chat:MaxContentLength` |
+| Sohbet hızı (oyuncu+kanal) | 0.5/sn, burst 3 | `Chat:MaxMessagesPerChannelPerSecond`, `Chat:ChannelBurst` |
+| Sohbet hızı (oyuncu, 60 sn) | 20 | `Chat:MaxMessagesPerMinute` |
+| Sohbet batch penceresi | 50 ms | `Chat:BatchWindowMs` |
+| Çevrimdışı DM kuyruğu | 100 | `Chat:MaxPendingMessages` |
+| Arkadaş sayısı | 200 | `Social:MaxFriends` |
+| Bekleyen giden istek | 50 | `Social:MaxPendingOutgoing` |
+| Günlük arkadaşlık isteği | 20 | `Social:FriendRequestsPerDay` |
+| Günlük şikâyet | 10 | `Moderation:ReportsPerDay` |
+| Otomatik gizleme eşiği | 3 farklı şikâyetçi | `Moderation:AutoHideReportThreshold` |
+| Seyirci yayın gecikmesi | 30 sn (≥ tur süresi) | `Spectator:BroadcastDelayMs` |
+| Maç başına seyirci | 50 | `Spectator:MaxSpectatorsPerMatch` |
+| Oyuncu başına izlenen maç | 3 | `Spectator:MaxWatchedMatchesPerPlayer` |
+| Seyirci katılımı | 5/dk | `Spectator:JoinPerMinute` |
+| Sıralama snapshot aralığı | 60 sn | `Leaderboard:SnapshotIntervalSeconds` |
 
 Mobil ağlar (Wi-Fi/4G geçişi) için heartbeat aralığı 15 sn, timeout 5 sn seçildi;
 bu, 60 sn kopma toleransından bağımsızdır. Heartbeat yalnızca bağlantı canlılığını
 ölçer; maç toleransı sunucu saatiyle ayrı yönetilir.
 
-## 11. Mesaj sırası ve tutarlılık
+## 15. Mesaj sırası ve tutarlılık
 
 - Aynı hub bağlantısındaki istemci çağrıları MagicOnion tarafından sırayla işlenir.
 - Farklı bağlantılar (rakip, bot, zamanlayıcı) eşzamanlıdır; maç aktörü sıraya sokar.
 - Sunucu, her durum değişiminde `StateVersion`'ı artırır ve tam snapshot yayınlar.
 - İstemci, `StateVersion` atlaması görürse `RequestSnapshotAsync` çağırır.
 - Aynı `ClientSeq` iki kez uygulanmaz; sonuç önbellekten döner.
+- Sohbette sıra `Sequence` ile, maçta `StateVersion` + `ClientSeq` ile izlenir; ikisi
+  bağımsızdır ve birbirini kilitlemez.
 
-## 12. Örnek: tek tur
+## 16. Örnek: tek tur
 
 ```text
 Client → Server: SubmitTurnAsync(matchId, clientSeq=7, expectedStateVersion=42,

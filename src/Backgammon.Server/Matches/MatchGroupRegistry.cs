@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using Backgammon.Contracts.Dto;
 using Backgammon.Contracts.Hubs;
 using Backgammon.Contracts.Protocol;
+using Backgammon.Server.Spectator;
 using Cysharp.Runtime.Multicast;
 using Microsoft.Extensions.Logging;
 
@@ -140,11 +141,16 @@ namespace Backgammon.Server.Matches
     public sealed class GroupMatchNotifier : IMatchNotifier
     {
         private readonly MatchGroupRegistry _groups;
+        private readonly SpectatorBroadcastService _spectators;
         private readonly ILogger<GroupMatchNotifier> _log;
 
-        public GroupMatchNotifier(MatchGroupRegistry groups, ILogger<GroupMatchNotifier> log)
+        public GroupMatchNotifier(
+            MatchGroupRegistry groups,
+            SpectatorBroadcastService spectators,
+            ILogger<GroupMatchNotifier> log)
         {
             _groups = groups ?? throw new ArgumentNullException(nameof(groups));
+            _spectators = spectators ?? throw new ArgumentNullException(nameof(spectators));
             _log = log ?? throw new ArgumentNullException(nameof(log));
         }
 
@@ -164,6 +170,9 @@ namespace Backgammon.Server.Matches
                 // A dead connection must never break the match actor loop.
                 _log.LogWarning(ex, "Failed to broadcast match event {Kind} for match {MatchId}.", matchEvent.Kind, matchId);
             }
+
+            // Spectators get the same event, delayed. Enqueue never blocks and never throws.
+            _spectators.Enqueue(matchEvent);
         }
 
         public void MatchmakingUpdate(string playerId, MatchmakingTicketDto ticket)

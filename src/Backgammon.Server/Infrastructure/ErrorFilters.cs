@@ -60,13 +60,26 @@ namespace Backgammon.Server.Infrastructure
                 case ErrorCode.SessionSuperseded:
                     return StatusCode.Unauthenticated;
                 case ErrorCode.RateLimited:
+                case ErrorCode.ChatRateLimited:
+                case ErrorCode.ReportRateLimited:
                     return StatusCode.ResourceExhausted;
                 case ErrorCode.InvalidRequest:
                 case ErrorCode.ProtocolVersionMismatch:
                 case ErrorCode.UnknownQuickChatId:
+                case ErrorCode.ChatContentInvalid:
+                case ErrorCode.ChatContentRejected:
+                case ErrorCode.FriendSelfNotAllowed:
                     return StatusCode.InvalidArgument;
                 case ErrorCode.NotAMatchParticipant:
+                case ErrorCode.NotFriends:
+                case ErrorCode.FriendBlocked:
+                case ErrorCode.SpectatorNotAllowed:
                     return StatusCode.PermissionDenied;
+                case ErrorCode.ChatChannelNotFound:
+                case ErrorCode.ReportTargetNotFound:
+                case ErrorCode.FriendRequestNotFound:
+                case ErrorCode.SpectatorMatchNotLive:
+                    return StatusCode.NotFound;
                 case ErrorCode.InternalError:
                 case ErrorCode.ServerShuttingDown:
                     return StatusCode.Internal;

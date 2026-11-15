@@ -31,9 +31,12 @@
 | 17 | Susturma / ban kaydı | Takma adlı | Sunucu | Moderasyon | Meşru menfaat | **1 yıl** |
 | 18 | Kullanım şartları kabulü (sürüm + zaman) | Takma adlı | Kullanıcı | Yasal ispat | Yasal yükümlülük | Hesap silinene kadar + **3 yıl** |
 
-> **11–18 satırları Aşama 2 kapsamındadır** ve henüz uygulanmamıştır; tasarım
-> [`STAGE2-SOCIAL.md`](STAGE2-SOCIAL.md) §16'da. Aşama 2 kodu yazıldığında bu
-> tablo yürürlüğe girer.
+> **11–18 satırları Aşama 2 kapsamındadır ve sunucu tarafında UYGULANMIŞTIR**
+> (2026-11-15). Tablolar: `ChatMessages`, `MessageDeliveries`, `Friendships`,
+> `Blocks`, `Reports`, `PlayerEntity.ChatViolationCount/MuteUntilUtc/TermsAccepted*`.
+> Saklama süreleri `Chat:Retention` yapılandırmasından gelir ve
+> `ChatRetentionService` tarafından 6 saatte bir uygulanır. Tasarım:
+> [`STAGE2-SOCIAL.md`](STAGE2-SOCIAL.md) §16.
 
 ### Toplanmayan veriler
 
@@ -54,7 +57,7 @@
 | --- | --- |
 | Hesap silme (`DeleteAccountAsync`) | `DisplayName` anonimleştirilir (`deleted-<hash>`), `DeviceIdHash` silinir, token'lar iptal edilir. Maç/hamle kayıtları **takma adlı** olarak saklanır (hile incelemesi). |
 | Saklama süresi dolan kayıt | Günlük temizlik görevi (Aşama 1.9) siler. |
-| Yedekler | Yedekler en fazla **14 gün** tutulur; silme talebi yedeklerde en geç 14 gün içinde etkili olur. |
+| Yedekler | Diskte **tek günlük set** tutulur (`C:\Backups\Current`); her çalıştırma öncekinin üzerine yazar. Silme talebi bu yüzden en geç **24 saat** içinde yedeklerde de etkili olur. |
 | Sunucu kapanışı | Veri ihracı için `scripts/export-player-data.ps1` (Aşama 2). |
 
 ---

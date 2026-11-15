@@ -69,7 +69,7 @@ yazılması gerekmiyor; tümü **ek** (additive) değişiklik.
 | Küfür filtresi | `ChatOptions` bölümü, DI ile değiştirilebilir servis deseni (`IGameRules`/`IBotBrain` ile aynı) | `IContentFilter` + yer tutucu | Yok |
 | Hız sınırı | `LimitsOptions`, `QuickChatRateLimiter` (Aşama 1'de tek maç için çalışıyor) | Genelleştirilmiş `IRateLimiter` + susturma tablosu | Yok |
 | Raporlama/engelleme | `ErrorCode` genişletilebilir enum, `PlayerEntity` | `ReportEntity`, `BlockEntity` | Yok |
-| Kalıcılık | `BackgammonDbContext` + EF Core migration altyapısı | 11 yeni tablo, 3 yeni kolon | Migration |
+| Kalıcılık | `BackgammonDbContext` + EF Core migration altyapısı | 9 yeni tablo, 7 yeni kolon | Migration |
 | Çevrimdışı mesaj | `MatchGroupRegistry.SendToPlayer` (oyuncu çevrimdışıysa sessizce düşüyor) | `MessageDeliveryEntity` + `HelloAsync` | Yok |
 | Arkadaş listesi | `PlayerEntity`, `players` grubu (çevrimiçilik için hazır) | `FriendshipEntity`, `ISocialHub` | Yok |
 | Seyirci | `MatchGroupRegistry` maç grubu, `SpectatorOptions` (şimdiden var), `MatchSnapshotDto.IsSpectator` (şimdiden var), `PROTOCOL.md` §9 sözleşme taslağı | `ISpectatorHub`, gecikmeli yayın kuyruğu | Yok |
@@ -582,8 +582,8 @@ Matches ──< MatchDiceRolls (Aşama 1)
         ──< ChatMessages   (channel = match:{id})
 ```
 
-**11 yeni tablo**, **3 yeni kolon** (mevcut `Players` üzerinde). Aşama 1
-tabloları **değişmez** (yalnızca `Players`'a nullable kolon eklenir).
+**9 yeni tablo**, **7 yeni kolon** (mevcut `Players` üzerinde). Aşama 1
+tabloları **değişmez** (yalnızca `Players`'a nullable/varsayılanlı kolon eklenir).
 
 ### 12.2 `ChatMessages`
 
@@ -764,13 +764,22 @@ SQLite tek yazıcı destekler. Sohbet, Aşama 1'e göre **~10× daha fazla yazma
 
 ### 12.13 Migration stratejisi
 
-- Tek EF Core migration: `AddSocialFeatures`.
+- **Tek EF Core migration: `InitialSchema`.** Aşama 1'de şema `EnsureCreated()`
+  ile üretiliyordu, yani hiç migration geçmişi yoktu. Bu yüzden ilk migration
+  Aşama 1 + Aşama 2 şemasının **tamamını** oluşturur; sonraki değişiklikler
+  artımlı migration olarak eklenir.
 - Tüm yeni tablolar **ek**; mevcut tablolarda yalnızca nullable/varsayılanlı
   kolon eklenir → geriye dönük uyumlu, veri kaybı yok.
 - Üretimde migration **elle** çalıştırılır (`dotnet ef database update`),
-  otomatik `Migrate()` **kullanılmaz** (geri alma zorluğu). RUNBOOK'a adım
-  eklenir.
+  otomatik `Migrate()` **kullanılmaz** (geri alma zorluğu). Bu,
+  `Database:AutoMigrate=false` ile yapılandırılır; `Database:FailOnPendingMigrations=true`
+  olduğu için bekleyen migration varsa sunucu **başlamaz** ve net hata verir.
+  Geliştirmede `AutoMigrate=true` olduğundan sunucu açılışta uygular.
 - Migration öncesi `BG-Backup-All` elle tetiklenir (RUNBOOK §11.1).
+- `EnsureCreated()` ile üretilmiş **eski bir geliştirme veritabanı** varsa
+  baseline gerekir: `__EFMigrationsHistory` tablosuna `InitialSchema` satırı
+  elle eklenir (RUNBOOK §12.2). Üretimde böyle bir veritabanı yok — oyun
+  sunucusu canlıya hiç kurulmadı.
 
 ---
 
@@ -1014,49 +1023,65 @@ tek istisnadır ve Aşama 1 istemcisi zaten sürüm kontrolü yapıyor.
 
 Her adım kendi kabul kriteriyle biter; her adım sonunda **DUR** ve onay.
 
-### 18.1 Veri modeli + migration
-- 11 tablo, 7 kolon, `AddSocialFeatures` migration.
-- Kabul: `dotnet ef migrations script` temiz; mevcut DB'ye uygulanınca Aşama 1
-  testleri (73) yeşil kalır; geri alma betiği belgelenmiş.
+> **Durum (2026-11-15):** 18.1 – 18.7 sunucu tarafında **uygulandı** ve test edildi
+> (144/144 test yeşil, 0 uyarı). 18.8 kısmen tamamlandı: `PROTOCOL.md` §9–§13 yazıldı,
+> `ARCHITECTURE.md` §11/§11.1/§15 güncellendi, `RUNBOOK.md` §12.6 eklendi.
+> `UNITY_INTEGRATION.md` sohbet/seyirci bölümü ve `PRIVACY.md` §1 güncellemesi
+> **açık**. `Backgammon.Client` sarmalayıcıları bilinçli olarak ertelendi.
 
-### 18.2 Sohbet çekirdeği
-- `IChatHub`, `IChatService`, kanal aktörleri, toplu yazma, `IContentFilter`
-  yer tutucusu, hız sınırı, susturma.
-- Kabul: birim testleri (filtre, hız, idempotency, sıra); entegrasyon: iki
-  istemci maç içinde ve odada mesajlaşır; **yük testi**: 200 eşzamanlı oda
-  kullanıcısı, 20 mesaj/sn, p95 gecikme < 200 ms, SQLite yazma kuyruğu
-  taşmıyor. **Bu ölçüm PostgreSQL kararını verir.**
+### 18.1 Veri modeli + migration — ✅ UYGULANDI
+- 9 yeni tablo, `PlayerEntity` üzerinde 7 yeni kolon, tek `InitialSchema` migration
+  (Aşama 1 `EnsureCreated()` kullandığı için `__EFMigrationsHistory` boştu; bu yüzden
+  artımlı migration yerine tam şema baseline'ı üretildi — ADR-034).
+- `DateTimeOffset` → Unix ms `long` dönüşümü zorunlu oldu: SQLite `DateTimeOffset`
+  aralık karşılaştırmasını çeviremiyor (`ApplyUtcTimestampConvention`).
+- Kabul: `DatabaseSchemaTests` (5 test) şema sürüklenmesini ve tablo varlığını doğrular.
 
-### 18.3 Çevrimdışı teslim
-- `MessageDelivery`, `HelloAsync`, bekleyen mesaj çekme, 100 sınırı.
-- Kabul: alıcı çevrimdışıyken gönderilen DM, alıcı bağlanınca teslim edilir;
-  101. mesajda `Truncated = true`.
+### 18.2 Sohbet çekirdeği — ✅ UYGULANDI
+- `IChatHub`, `ChatService`, `ChatWritePipeline` (kanal aktörü + 50 ms toplu yazma),
+  `ChatRateLimiter`, `ChatGroupRegistry`, `PlaceholderContentFilter`, susturma
+  yükseltmesi.
+- Kabul: `ChatPipelineTests` (hız sınırı, idempotency, boşluksuz sıra, batch hata
+  davranışı) + `Stage2IntegrationTests` (iki istemci maç içi ve odada mesajlaşır).
+- **Açık:** 200 eşzamanlı oda kullanıcısı yük testi (Aşama 1 yük testi altyapısı
+  `LoadScenarios` üzerine kurulacak). Bu ölçüm PostgreSQL kararını verir.
 
-### 18.4 Arkadaş + engel
-- `ISocialHub`, `FriendshipEntity`, `BlockEntity`, presence.
-- Kabul: istek/accept/remove akışı; engel eşleştirmeyi ve DM'i kesiyor;
-  limitler çalışıyor.
+### 18.3 Çevrimdışı teslim — ✅ UYGULANDI
+- `MessageDeliveryEntity`, `HelloAsync` sayaçları, `GetPendingMessagesAsync`,
+  `Chat:MaxPendingMessages` (100) sınırı ve `Truncated` bayrağı.
 
-### 18.5 Rapor + moderasyon
-- `ReportEntity`, otomatik gizleme, RUNBOOK moderasyon prosedürleri.
-- Kabul: 3 farklı oyuncu raporu mesajı gizliyor; aynı oyuncu ikinci kez
-  raporlayamıyor; 11. rapor 24 saatte reddediliyor.
+### 18.4 Arkadaş + engel — ✅ UYGULANDI
+- `ISocialHub`, `FriendshipEntity`, `BlockEntity`, `PresenceService`
+  (`Social:PresenceDebounceMs`), `Social:MaxFriends` / `MaxPendingOutgoing` /
+  `FriendRequestsPerDay` limitleri.
+- Engel eşleştirmeyi, DM'i ve seyirciyi kapatır (`IsBlockedEitherWayAsync`).
 
-### 18.6 Seyirci
-- `ISpectatorHub`, gecikmeli yayın pompası, canlı maç listesi.
-- Kabul: seyirci olayları **tam olarak** `BroadcastDelayMs` gecikmeyle alıyor
-  (±100 ms); seyirci maç aktörünü yavaşlatmıyor (yavaş seyirci testi);
-  `BroadcastDelayMs < TurnSeconds*1000` yapılandırması sunucuyu başlatmıyor.
+### 18.5 Rapor + moderasyon — ✅ UYGULANDI
+- `ReportEntity`, `Moderation:AutoHideReportThreshold` (3 farklı şikâyetçi),
+  `ReportsPerDay` (10), `MuteEscalation` kuralları, `ChatRetentionService`.
+- Kabul: `Stage2ServiceTests.ReportServiceTests`.
 
-### 18.7 Sıralama / lig
-- `Seasons`, `PlayerSeasonStats`, `LeaderboardSnapshots`, `LeagueTier`.
-- Kabul: snapshot 60 sn'de yenileniyor; botlar listede yok; sezon kapanışı
-  donduruyor.
+### 18.6 Seyirci — ✅ UYGULANDI
+- `ISpectatorHub`, `SpectatorBroadcastService` (gecikmeli pompa),
+  `SpectatorGroupRegistry`, canlı maç listesi.
+- Kabul: `SpectatorDelayTests` gecikmenin `BroadcastDelayMs`'e uyduğunu ve maç
+  aktörünü bloklamadığını doğrular; `SpectatorOptionsValidator` yanlış
+  yapılandırmada sunucuyu **başlatmaz**.
 
-### 18.8 Dokümanlar + Unity
-- `PROTOCOL.md` §9 gerçek sözleşmeyle güncellenir, `UNITY_INTEGRATION.md`
-  sohbet/seyirci bölümü eklenir, `PRIVACY.md` §1 güncellenir, `RUNBOOK.md`
-  moderasyon + saklama temizliği eklenir.
+### 18.7 Sıralama / lig — ✅ UYGULANDI
+- `SeasonEntity`, `PlayerSeasonStatEntity`, `LeaderboardSnapshotEntity`,
+  `LeagueTier` (Rules içinde), `LeaderboardSnapshotService` (60 sn),
+  `SeasonService` (yumuşak sıfırlama + `FinalRank`).
+- Kabul: `Stage2RulesTests.LeagueTierTests` + `Stage2IntegrationTests` sıralama
+  okuması; botlar listede yok.
+
+### 18.8 Dokümanlar + Unity — ⏳ KISMEN
+- ✅ `PROTOCOL.md` §9–§13 (dört hub'ın tam sözleşmesi + yeni hata kodları).
+- ✅ `ARCHITECTURE.md` §11, §11.1 (bileşen haritası), §15, R17–R21.
+- ✅ `RUNBOOK.md` §12.6 (migration), §6 (yedekleme).
+- ⏳ `UNITY_INTEGRATION.md` sohbet/seyirci bölümü.
+- ⏳ `PRIVACY.md` §1 veri envanterine sohbet/şikâyet/arkadaşlık satırları.
+- ⏳ `Backgammon.Client` Stage 2 sarmalayıcıları (bilinçli erteleme).
 
 ---
 
@@ -1076,24 +1101,27 @@ Her adım kendi kabul kriteriyle biter; her adım sonunda **DUR** ve onay.
 | S8 | `ProtocolVersion` 2'ye çıkış eski istemcileri kırar | Düşük | Düşük | Sürüm kontrolü zaten var; mağaza güncellemesi zorunlu kılınır |
 | S9 | Oda sohbeti moderasyonsuz kalır (7 gün sonra siliniyor) | Orta | Orta | Rapor anında `ContentSnapshot` saklanır; silme sonrası da inceleme mümkün |
 
-### Açık sorular (onay için)
+### Açık sorular — **KAPANDI (2026-11-15, kullanıcı onayı)**
 
-| # | Soru | Benim önerim |
+Kullanıcı 2026-11-15'te "önerilerini gerçekleştir" talimatıyla aşağıdaki
+sekiz maddenin tamamını onayladı. Uygulama bu kararlara göre yapılır.
+
+| # | Soru | Karar (onaylandı) |
 | --- | --- | --- |
-| S1 | Oda sohbeti Aşama 2'de olsun mu, yoksa yalnızca maç + DM yeterli mi? | **Oda olsun** — Google Play UGC için "topluluk" beklentisi var, ama 3 oda ile sınırlı |
-| S2 | DM yalnızca arkadaşlar arasında mı? | **Evet** (S3 riski) |
-| S3 | Arkadaşlık isteğine mesaj eklenebilsin mi? | **Hayır** — ilk sürümde spam yüzeyi açmamak için |
-| S4 | Sezon uzunluğu 90 gün uygun mu? | **Evet**, yapılandırılabilir |
-| S5 | Engellenen oyuncunun maçı seyredilebilsin mi? | **Hayır** (S5 riski) |
-| S6 | Yönetim paneli Aşama 2'de gerekli mi? | **Hayır** — RUNBOOK SQL prosedürleri yeterli; panel Aşama 3 |
-| S7 | Sohbet için yaş doğrulaması / ebeveyn kontrolü gerekli mi? | Google Play "Çocuklara Yönelik" hedefleme yapılmıyorsa **hayır**; mağaza beyanında 13+ seçilmeli |
-| S8 | Mesaj şifreleme (uçtan uca) gerekli mi? | **Hayır** — moderasyon imkânsız olur; TLS yeterli, disk şifreleme (BitLocker) opsiyonel |
+| S1 | Oda sohbeti Aşama 2'de olsun mu? | **Evet**, 3 oda ile sınırlı: `tr-general`, `tr-beginners`, `en-general` |
+| S2 | DM yalnızca arkadaşlar arasında mı? | **Evet** — arkadaş olmayan hedefe DM reddedilir (`NotFriends`) |
+| S3 | Arkadaşlık isteğine mesaj eklenebilsin mi? | **Hayır** — istek gövdesinde metin alanı yok |
+| S4 | Sezon uzunluğu 90 gün uygun mu? | **Evet**, `Leaderboard:SeasonDays` ile yapılandırılabilir |
+| S5 | Engellenen oyuncunun maçı seyredilebilsin mi? | **Hayır** — engel varsa seyirci katılımı reddedilir |
+| S6 | Yönetim paneli Aşama 2'de gerekli mi? | **Hayır** — RUNBOOK §12 SQL prosedürleri yeterli; panel Aşama 3 |
+| S7 | Yaş doğrulaması gerekli mi? | **Hayır** — mağaza beyanı 13+; yaş kapısı yok |
+| S8 | Uçtan uca şifreleme gerekli mi? | **Hayır** — moderasyonu imkânsız kılar; TLS yeterli |
 
 ---
 
 ## 20. Kararlar (ADR adayları)
 
-Onay sonrası `DECISIONS.md`'ye eklenecek:
+`DECISIONS.md`'ye eklendi (ADR-027 … ADR-033):
 
 - **ADR-027** — Sohbet ayrı hub (`IChatHub`), maç hub'ına metot eklenmez.
 - **ADR-028** — `IContentFilter` `Backgammon.Rules` içinde (tek kopya ilkesi).
@@ -1105,4 +1133,4 @@ Onay sonrası `DECISIONS.md`'ye eklenecek:
 
 ---
 
-*Bu belge tasarımdır. Uygulama onaydan sonra §18 sırasıyla yapılır.*
+*Tasarım onaylandı (2026-11-15). Uygulama §18 sırasıyla yapılıyor.*

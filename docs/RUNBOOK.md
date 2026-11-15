@@ -1328,3 +1328,96 @@ Android için taban çizgi TLS 1.2'dir.
 | Sertifika bulunamıyor | Yanlış depo | `WebHosting` deposunu kullan (`My` değil) |
 | Dışarıdan bağlantı zaman aşımı | Güvenlik duvarı | `BG-GameServer-5002` kuralını kontrol et |
 | `ALPN` boş dönüyor | TLS 1.0/1.1 denemesi | TLS 1.2+ kullan |
+
+### 12.6 Veritabanı şeması ve migration
+
+Şema EF Core migration'larıyla yönetilir (ADR-034). Aşama 1'de `EnsureCreated()`
+kullanıldığı için migration geçmişi yoktu; ilk migration `InitialSchema`
+Aşama 1 + Aşama 2 şemasının tamamını oluşturur.
+
+**Yapılandırma kapısı:**
+
+| Anahtar | Geliştirme | Üretim | Anlamı |
+|---|---|---|---|
+| `Database:AutoMigrate` | `true` | `false` | Açılışta `Migrate()` çağrılsın mı |
+| `Database:FailOnPendingMigrations` | `true` | `true` | Bekleyen migration varsa başlamayı reddet |
+
+Üretimde `AutoMigrate=false` olduğu için migration **elle** uygulanır. Bekleyen
+migration varken servis başlatılırsa sunucu **başlamaz** ve günlüğe eksik
+migration adlarını yazar — bu bilinçli bir güvenlik kapısıdır.
+
+#### 12.6.1 Migration uygulama (üretim, sırayla)
+
+```powershell
+# 0) Yönetici PowerShell. Önce yedek al (RUNBOOK §11.1).
+Start-ScheduledTask -TaskName 'BG-Backup-All'
+Start-Sleep -Seconds 5
+while ((Get-ScheduledTask -TaskName 'BG-Backup-All').State -eq 'Running') { Start-Sleep -Seconds 5 }
+Get-Content 'C:\Backups\Current\manifest.json' | ConvertFrom-Json |
+  Select-Object -ExpandProperty Stamp
+
+# 1) Servisi durdur (dosya kilidi olmasın)
+Stop-Service -Name 'BackgammonServer' -ErrorAction SilentlyContinue
+
+# 2) Migration'ı uygula (dotnet-ef 10.0.15 global araç olarak kurulu)
+Set-Location 'F:\Projects\VijualStudioski\BackgammonServer'
+$env:ConnectionStrings__Default = 'Data Source=C:\BackgammonServer\data\backgammon.db'
+dotnet ef database update --project src\Backgammon.Server
+
+# 3) Servisi başlat ve sağlığı doğrula
+Start-Service -Name 'BackgammonServer'
+Invoke-RestMethod 'http://localhost:5003/health' | ConvertTo-Json
+```
+
+`dotnet ef database update` **idempotent**'tir: uygulanmış migration'ları atlar.
+`BackgammonDbContextFactory` sayesinde komut gerçek host'u ayağa kaldırmaz,
+üretim sırlarına ihtiyaç duymaz.
+
+#### 12.6.2 `EnsureCreated()` ile üretilmiş eski bir veritabanını baseline'lama
+
+Yalnızca **geliştirme** makinelerinde karşılaşılır (üretimde oyun sunucusu
+hiç kurulmadı). `EnsureCreated()` şemayı kurmuş ama `__EFMigrationsHistory`
+tablosunu yazmamıştır; `Migrate()` "tablo zaten var" hatası verir. Çözüm:
+geçmişi elle tohumla.
+
+```powershell
+# sqlite3.exe: C:\Tools\sqlite3.exe (yedekleme betiğiyle birlikte kuruldu)
+$db = 'C:\BackgammonServer\data\backgammon.db'
+& C:\Tools\sqlite3.exe $db @"
+CREATE TABLE IF NOT EXISTS "__EFMigrationsHistory" (
+  "MigrationId" TEXT NOT NULL CONSTRAINT "PK___EFMigrationsHistory" PRIMARY KEY,
+  "ProductVersion" TEXT NOT NULL
+);
+INSERT OR IGNORE INTO "__EFMigrationsHistory" ("MigrationId","ProductVersion")
+VALUES ('20261115100549_InitialSchema','10.0.0');
+"@
+```
+
+> **Dikkat:** baseline yalnızca şema gerçekten `InitialSchema` ile aynıysa
+> doğrudur. Emin değilsen veritabanını silip yeniden oluştur (geliştirme
+> verisi kaybı kabul edilebilir).
+
+#### 12.6.3 Yeni migration ekleme (geliştirici)
+
+```powershell
+Set-Location 'F:\Projects\VijualStudioski\BackgammonServer'
+dotnet ef migrations add <Ad> --project src\Backgammon.Server --output-dir Data\Migrations
+dotnet build Backgammon.slnx
+dotnet test tests\Backgammon.Tests\Backgammon.Tests.csproj
+```
+
+`DatabaseSchemaTests` model ile migration arasındaki kaymayı
+(`HasPendingModelChanges`) yakalar; migration eklemeyi unutursan test kırmızı
+olur.
+
+#### 12.6.4 Geri alma
+
+Migration'ların otomatik geri alması **yoktur**. Geri dönüş yolu:
+
+1. Servisi durdur.
+2. `Restore-All.ps1 -Set C:\Backups\Current -RestoreGame` ile veritabanını
+   yedekten geri yükle (RUNBOOK §6.5).
+3. Önceki sürümün ikililerini dağıt.
+4. Servisi başlat.
+
+Bu yüzden her migration öncesi yedek zorunludur.
