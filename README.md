@@ -299,6 +299,7 @@ seçilir. Yer tutucudan gerçeğe geçiş **tek satırlık DI kaydı** ile olur.
 | [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | TLS/HTTP2 doğrulaması, servis, yedek, sorun giderme, Plan B |
 | [`docs/UNITY_INTEGRATION.md`](docs/UNITY_INTEGRATION.md) | Unity kurulumu, IL2CPP/AOT, Android kontrol listesi |
 | [`docs/PRIVACY.md`](docs/PRIVACY.md) | KVKK veri envanteri ve saklama süreleri |
+| [`docs/STAGE2-SOCIAL.md`](docs/STAGE2-SOCIAL.md) | Aşama 2 tasarımı: sohbet, filtre, rapor/engel, arkadaş, seyirci, lig + veri modeli |
 
 ---
 

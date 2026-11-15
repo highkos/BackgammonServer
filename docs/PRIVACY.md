@@ -22,6 +22,18 @@
 | 8 | Erişim/güvenlik günlükleri (IP, zaman, hata) | Kişisel (IP) | Sunucu | Güvenlik, tanılama | Meşru menfaat | **30 gün** |
 | 9 | JWT yenileme token'ı (hash) | Takma adlı | Sunucu | Oturum sürdürme | Sözleşmenin ifası | Token ömrü (30 gün) |
 | 10 | Hesap silme talebi kaydı | Takma adlı | Sunucu | Yasal ispat | Yasal yükümlülük | **3 yıl** |
+| 11 | Sohbet mesajı — maç kanalı | Kişisel (içerik) | Kullanıcı | İletişim, şikâyet incelemesi | Sözleşmenin ifası | **90 gün** |
+| 12 | Sohbet mesajı — özel (DM) | Kişisel (içerik) | Kullanıcı | İletişim, çevrimdışı teslim | Sözleşmenin ifası | **90 gün** |
+| 13 | Sohbet mesajı — oda | Kişisel (içerik) | Kullanıcı | Topluluk, moderasyon | Meşru menfaat | **7 gün** |
+| 14 | Arkadaş ilişkisi | Takma adlı | Kullanıcı | Sosyal graf | Sözleşmenin ifası | İlişki bitince **30 gün** |
+| 15 | Engel listesi | Takma adlı | Kullanıcı | Güvenlik, taciz önleme | Meşru menfaat | Engel kalkana kadar |
+| 16 | Şikâyet (rapor) kaydı | Takma adlı | Kullanıcı | Moderasyon, yasal ispat | Yasal yükümlülük | **3 yıl** |
+| 17 | Susturma / ban kaydı | Takma adlı | Sunucu | Moderasyon | Meşru menfaat | **1 yıl** |
+| 18 | Kullanım şartları kabulü (sürüm + zaman) | Takma adlı | Kullanıcı | Yasal ispat | Yasal yükümlülük | Hesap silinene kadar + **3 yıl** |
+
+> **11–18 satırları Aşama 2 kapsamındadır** ve henüz uygulanmamıştır; tasarım
+> [`STAGE2-SOCIAL.md`](STAGE2-SOCIAL.md) §16'da. Aşama 2 kodu yazıldığında bu
+> tablo yürürlüğe girer.
 
 ### Toplanmayan veriler
 

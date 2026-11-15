@@ -572,6 +572,9 @@ Sunucu tarafı:
 
 ## 15. Aşama 2 genişleme noktaları
 
+> **Ayrıntılı tasarım ve veri modeli: [`STAGE2-SOCIAL.md`](STAGE2-SOCIAL.md).**
+> Bu bölüm yalnızca özet ve genişleme noktalarının listesidir.
+
 Aşama 1 mimarisi aşağıdakileri kırmadan karşılar:
 
 - **Serbest metin chat**: `IChatHub` + `ChatMessageEntity` + küfür filtresi arayüzü

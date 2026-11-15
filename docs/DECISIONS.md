@@ -811,3 +811,38 @@ zone'ları, Backgammon SQLite DB (`VACUUM INTO`, WAL güvenli).
   şifreleme (7-Zip AES-256 veya DPAPI) eklenmelidir.
 
 ---
+## ADR-026 — Aşama 2 sosyal özellikler tasarımı onaya sunuldu
+
+**Bağlam.** Aşama 1 tamamlandı ve doğrulandı (73/73 test, uyarısız derleme).
+Kullanıcı Aşama 2'ye geçmeden önce otomatik yedeklemeyi istedi; o iş ADR-025 ile
+tamamlandı. Aşama 2 kapsamı: serbest metin sohbet, küfür filtresi, hız sınırı,
+raporlama/engelleme, mesaj kalıcılığı ve çevrimdışı teslim, arkadaş listesi,
+seyirci modu, sıralama/lig.
+
+**Karar.** Aşama 2 **yalnızca tasarım ve veri modeli** olarak hazırlandı:
+[`STAGE2-SOCIAL.md`](STAGE2-SOCIAL.md). Kod yazılmadı; kullanıcı onayı
+bekleniyor. Belge şunları içerir: 8 özelliğin tasarımı, 11 yeni tablo + 7 yeni
+kolon, protokol eklemeleri (3 yeni hub, ~30 DTO, 18 yeni hata kodu,
+`ProtocolVersion` 1→2), yapılandırma bölümleri, güvenlik/yetki matrisi, KVKK
+etkisi, Aşama 1 kırılma analizi, 8 adımlı uygulama sırası, 9 risk ve 8 açık soru.
+
+**Gerekçe.**
+- Aşama 1 mimarisi bu özellikleri **ek** değişikliklerle karşılıyor; hiçbir
+  Aşama 1 davranışı değişmiyor (belge §17). `IBackgammonHub` ve
+  `MatchEventKind` sabit kalıyor.
+- Sohbet ayrı hub'a alındı: farklı ömür, farklı hız limiti, farklı hata
+  semantiği. Maç hub'ına metot eklemek Aşama 1 istemcisini riske atardı.
+- `IContentFilter` `Backgammon.Rules` içine konuldu: filtre saf ve
+  deterministik, Unity'de de çalışabilir; "kural kodu tek kopya" ilkesinin
+  doğal uzantısı.
+- Seyirci yayın gecikmesi **zorunlu** olarak tur süresinden büyük/eşit
+  doğrulanıyor; aksi hâlde sunucu başlamıyor. Bu, seyirci üzerinden hile
+  yapılmasını mimari düzeyde engeller.
+- Sıralama anlık `ORDER BY` yerine periyodik snapshot ile: SQLite'ta tam tarama
+  sohbet yazmalarıyla birleşince kabul edilemez.
+
+**Sonuç.** Onay gelirse `STAGE2-SOCIAL.md` §18 sırasıyla uygulanır ve §20'deki
+ADR adayları (ADR-027…ADR-033) gerçek ADR olarak bu dosyaya taşınır. Onay
+gelmezse belge tasarım olarak kalır; Aşama 1 kodu etkilenmez.
+
+---

@@ -508,7 +508,8 @@ Kurallar:
 
 ## 9. Seyirci protokolü (Aşama 2 için yer)
 
-Aşama 1'de uygulanmaz; sözleşme yeri ayrılır:
+Aşama 1'de uygulanmaz; sözleşme yeri ayrılır. Ayrıntılı tasarım
+(gecikmeli yayın, limitler, görünürlük matrisi): [STAGE2-SOCIAL.md](STAGE2-SOCIAL.md) §10.
 
 ```csharp
 public interface ISpectatorHub : IStreamingHub<ISpectatorHub, ISpectatorReceiver>
