@@ -7,28 +7,23 @@
 .DESCRIPTION
 	Design notes
 	------------
-	* One timestamped folder per run under <Root>\Daily\<yyyyMMdd-HHmmss>.
-	  Nothing is overwritten, so a failed run can never destroy a good backup.
+	* Exactly ONE backup set is kept on disk: <Root>\Current. Disk space on this
+	  host is tight, so every run replaces the previous set.
+	* The new set is built in <Root>\Staging first and only swapped into
+	  <Root>\Current after every component succeeded. A failed run therefore
+	  leaves the previous good set untouched instead of destroying it. Peak
+	  disk usage is 2x the set size (~320 MB) for the duration of the run.
 	* Every artefact is hashed (SHA256) into manifest.json. Restore-All.ps1
 	  verifies the manifest before it touches anything.
-	* Retention is tiered: the newest -DailyKeep daily sets are kept, and the
-	  Sunday run is additionally copied to <Root>\Weekly and the newest
-	  -WeeklyKeep weekly sets are kept. Keeping several generations matters:
-	  if a database is corrupted today, yesterday's backup is the one you want.
 	* A free-space guard runs before and after the backup. If free space drops
-	  below -MinFreeGb the oldest daily set is deleted immediately.
+	  below -MinFreeGb the run aborts before touching the current set.
 	* A component failure does not abort the run; it is recorded in the log and
 	  in manifest.json, and the script exits with code 1 so the scheduled task
-	  shows a failure.
+	  shows a failure. The staging folder is discarded and the previous set is
+	  kept.
 
 .PARAMETER Root
 	Backup root. Default C:\Backups.
-
-.PARAMETER DailyKeep
-	How many daily sets to keep. Default 7.
-
-.PARAMETER WeeklyKeep
-	How many weekly sets to keep. Default 4.
 
 .PARAMETER MinFreeGb
 	Free-space floor in GB. Default 5.
@@ -39,8 +34,6 @@
 [CmdletBinding()]
 param(
 	[string]$Root = 'C:\Backups',
-	[int]$DailyKeep = 7,
-	[int]$WeeklyKeep = 4,
 	[int]$MinFreeGb = 5,
 	[string]$SqlInstance = '.',
 	[string]$GameDataDir = 'C:\Services\BackgammonServer\Data',
@@ -55,10 +48,10 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$dailyRoot = Join-Path $Root 'Daily'
-$weeklyRoot = Join-Path $Root 'Weekly'
+$currentRoot = Join-Path $Root 'Current'
+$stagingRoot = Join-Path $Root 'Staging'
 $logRoot = Join-Path $Root 'logs'
-$target = Join-Path $dailyRoot $stamp
+$target = Join-Path $stagingRoot $stamp
 $logFile = Join-Path $logRoot ("backup-$stamp.log")
 
 $script:problems = New-Object System.Collections.Generic.List[string]
@@ -111,22 +104,22 @@ function Register-Artefact {
 # ---------------------------------------------------------------------------
 # Preflight
 # ---------------------------------------------------------------------------
-foreach ($dir in @($Root, $dailyRoot, $weeklyRoot, $logRoot)) {
+foreach ($dir in @($Root, $stagingRoot, $logRoot)) {
 	if (-not (Test-Path -LiteralPath $dir)) {
 		New-Item -ItemType Directory -Path $dir -Force | Out-Null
 	}
 }
 
+# A previous run that crashed may have left a staging folder behind.
+Get-ChildItem -LiteralPath $stagingRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+	Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 $freeBefore = Get-FreeGb
 Write-Log "Backup $stamp starting. Free space: $freeBefore GB."
 if ($freeBefore -lt $MinFreeGb) {
-	Add-Problem "Free space $freeBefore GB is below the $MinFreeGb GB floor; pruning the oldest daily set first."
-	$oldest = Get-ChildItem -LiteralPath $dailyRoot -Directory -ErrorAction SilentlyContinue |
-		Sort-Object Name | Select-Object -First 1
-	if ($oldest) {
-		Remove-Item -LiteralPath $oldest.FullName -Recurse -Force
-		Write-Log "Pruned $($oldest.Name) to make room."
-	}
+	Write-Log "Free space $freeBefore GB is below the $MinFreeGb GB floor. Aborting without touching the current set." 'ERROR'
+	exit 1
 }
 
 New-Item -ItemType Directory -Path $target -Force | Out-Null
@@ -375,39 +368,26 @@ $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $targe
 Write-Log ("Backup payload: {0} MB in {1} artefact(s)." -f [math]::Round($totalBytes / 1MB, 1), $script:artefacts.Count)
 
 # ---------------------------------------------------------------------------
-# 7. Weekly promotion (Sunday)
+# 7. Swap the new set into place (only when the run was clean)
 # ---------------------------------------------------------------------------
-if ((Get-Date).DayOfWeek -eq 'Sunday') {
+if ($script:problems.Count -gt 0) {
+	Write-Log "Run had problems; discarding the staging set and keeping the previous backup." 'ERROR'
+	Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
+}
+else {
 	try {
-		$weeklyTarget = Join-Path $weeklyRoot $stamp
-		Copy-Item -LiteralPath $target -Destination $weeklyTarget -Recurse -Force
-		Write-Log "Promoted to weekly: $weeklyTarget"
+		if (Test-Path -LiteralPath $currentRoot) {
+			Remove-Item -LiteralPath $currentRoot -Recurse -Force
+			Write-Log "Removed the previous backup set."
+		}
+
+		Move-Item -LiteralPath $target -Destination $currentRoot
+		Write-Log "Current backup set is now $currentRoot (taken $stamp)."
 	}
 	catch {
-		Add-Problem "Weekly promotion failed: $($_.Exception.Message)"
+		Add-Problem "Could not swap the new set into place: $($_.Exception.Message)"
 	}
 }
-
-# ---------------------------------------------------------------------------
-# 8. Retention
-# ---------------------------------------------------------------------------
-function Remove-OldSets {
-	param([string]$Path, [int]$Keep)
-	$sets = @(Get-ChildItem -LiteralPath $Path -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending)
-	if ($sets.Count -le $Keep) { return }
-	foreach ($set in ($sets | Select-Object -Skip $Keep)) {
-		try {
-			Remove-Item -LiteralPath $set.FullName -Recurse -Force
-			Write-Log "Retention: removed $($set.FullName)"
-		}
-		catch {
-			Add-Problem "Could not remove $($set.FullName): $($_.Exception.Message)"
-		}
-	}
-}
-
-Remove-OldSets -Path $dailyRoot -Keep $DailyKeep
-Remove-OldSets -Path $weeklyRoot -Keep $WeeklyKeep
 
 # Trim logs older than 60 days.
 Get-ChildItem -LiteralPath $logRoot -Filter 'backup-*.log' -ErrorAction SilentlyContinue |
@@ -418,11 +398,12 @@ $freeAfter = Get-FreeGb
 Write-Log "Free space after backup: $freeAfter GB."
 
 if ($freeAfter -lt $MinFreeGb) {
-	Add-Problem "Free space $freeAfter GB is still below the $MinFreeGb GB floor after retention."
+	# The set itself is valid; this is an operational warning, not a backup failure.
+	Write-Log "Free space $freeAfter GB is below the $MinFreeGb GB floor. Free up space on C:." 'WARN'
 }
 
 # ---------------------------------------------------------------------------
-# 9. Result
+# 8. Result
 # ---------------------------------------------------------------------------
 if ($script:problems.Count -gt 0) {
 	Write-Log ("Backup finished with {0} problem(s)." -f $script:problems.Count) 'ERROR'

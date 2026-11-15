@@ -307,16 +307,17 @@ seçilir. Yer tutucudan gerçeğe geçiş **tek satırlık DI kaydı** ile olur.
 
 Canlı sunucuda günlük otomatik yedek **kuruludur**: `BG-Backup-All` her gün
 **03:45**'te SQL Server, MailEnable, IIS, DNS ve oyun veritabanını yedekler.
-Tek set ≈ 161 MB; son 7 günlük + 4 haftalık set tutulur (≈ 1,8 GB).
+Diskte **tek set** tutulur (`C:\Backups\Current`, ≈ 161 MB): her çalıştırma
+önceki yedeğin üzerine yazar. Yeni set `Staging` içinde kurulur ve ancak tüm
+bileşenler başarılı olursa `Current` ile yer değiştirir; böylece başarısız bir
+çalıştırma önceki iyi yedeği silmez.
 
 ```powershell
 # elle çalıştır
 Start-ScheduledTask -TaskName 'BG-Backup-All'
 
 # sonucu doğrula
-$set = (Get-ChildItem C:\Backups\Daily -Directory | Sort-Object Name -Descending |
-    Select-Object -First 1).FullName
-C:\Services\Backup\Restore-All.ps1 -Set $set -Verify
+C:\Services\Backup\Restore-All.ps1 -Set C:\Backups\Current -Verify
 ```
 
 Ayrıntı: [`docs/RUNBOOK.md`](docs/RUNBOOK.md) §6, karar: `DECISIONS.md` ADR-025.

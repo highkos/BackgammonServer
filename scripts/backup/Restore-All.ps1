@@ -17,7 +17,7 @@
 	refused: stop the services first (the script tells you which ones).
 
 .PARAMETER Set
-	Path to a backup set, e.g. C:\Backups\Daily\20261116-034500.
+	Path to a backup set, e.g. C:\Backups\Current.
 
 .PARAMETER Verify
 	Only verify the manifest.
@@ -38,7 +38,7 @@
 	Skip the confirmation prompts.
 
 .EXAMPLE
-	powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Restore-All.ps1 -Set C:\Backups\Daily\20261116-034500 -Verify
+	powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Restore-All.ps1 -Set C:\Backups\Current -Verify
 #>
 [CmdletBinding()]
 param(

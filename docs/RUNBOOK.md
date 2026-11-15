@@ -846,20 +846,29 @@ yetkiyle. DNS zone yedeği (03:30) ile çakışmaz.
 | IIS site içerikleri (5 site) | ZIP (site başına) | 86,5 MB |
 | DNS zone'ları | `dnscmd /zoneexport` | < 0,01 MB |
 | Backgammon SQLite DB | `sqlite3 VACUUM INTO` (WAL güvenli) | değişken |
-| **Toplam** | | **~161 MB / gün** |
+| **Toplam** | | **~161 MB** |
 
-Süre: **25–90 saniye**. Disk: 37,5 GB boş alanın ~%0,4'ü günlük.
+Süre: **25–95 saniye**.
 
-**Saklama (kademeli):** son **7 günlük** set + son **4 haftalık** set (Pazar
-günleri ayrıca `Weekly` altına kopyalanır). Toplam ayak izi ≈ **1,8 GB**.
-Tek bir yedeğin tutulmaması bilinçlidir: bugünkü veritabanı bozulursa dünkü
-yedeğe dönmek gerekir.
+**Saklama: TEK SET.** Sunucuda disk alanı kısıtlı olduğu için her çalıştırma
+önceki yedeğin **üzerine yazar**. Diskte her zaman yalnızca
+`C:\Backups\Current` bulunur; ayak izi sabit **~161 MB**.
+
+**Neden "önce sil, sonra yaz" değil:** yeni set `C:\Backups\Staging` içinde
+kurulur ve **tüm bileşenler başarılı olduktan sonra** `Current` ile yer
+değiştirir. Böylece:
+
+- Yedek alınırken diskte geçici olarak 2 set bulunur (~322 MB, çalışma
+  süresince), sonunda tek sete düşer.
+- Bir bileşen başarısız olursa staging **atılır** ve **önceki iyi yedek
+  korunur**. "Önce sil" yaklaşımında bu durumda hiç yedek kalmazdı.
 
 **Bütünlük:** her set `manifest.json` içinde dosya başına SHA256 taşır.
 `Restore-All.ps1 -Verify` bunları yeniden hesaplar.
 
-**Alan koruması:** yedek öncesi ve sonrası boş alan ölçülür; 5 GB'ın altına
-düşerse en eski günlük set hemen silinir ve günlüğe `ERROR` yazılır.
+**Alan koruması:** yedek öncesi boş alan ölçülür; 5 GB'ın altındaysa çalışma
+**hiç başlamaz** ve mevcut sete dokunulmaz (çıkış kodu 1). Yedek sonrası boş
+alan yine 5 GB altındaysa günlüğe `WARN` yazılır (yedek geçerlidir).
 
 **Günlükler:** `C:\Backups\logs\backup-<stamp>.log`, 60 gün saklanır.
 
@@ -867,16 +876,23 @@ Klasör düzeni:
 
 ```text
 C:\Backups\
-├── Daily\20261115-102008\
+├── Current\                        <- TEK yedek seti (her gün üzerine yazılır)
 │   ├── manifest.json
 │   ├── sql\{deneme,KorsanFlixDB,SmartMoneyDB}.bak
 │   ├── mail\{postoffices,config}.zip
 │   ├── iis\{applicationHost.config,sites.json,site-01..05.zip}
 │   ├── dns\{koseli.com.tr,177.227.192.in-addr.arpa}.dns
 │   └── game\backgammon.db          (oyun sunucusu kurulduktan sonra)
-├── Weekly\20261115-102008\         (Pazar günleri)
+├── Staging\                        <- yalnızca çalışma sırasında dolu
+├── DNS\                            <- BG-DNS-ZoneBackup (03:30)
 └── logs\backup-*.log
 ```
+
+> **Kabul edilen risk:** tek set tutulduğu için, yedeğin alındığı andan
+> itibaren 24 saat içinde fark edilmeyen bir veri bozulmasında geri dönülecek
+> ikinci bir nesil yoktur. Bu, disk alanı kısıtı nedeniyle bilinçli bir
+> tercihtir (`DECISIONS.md` ADR-025). Yedekler **saha dışına kopyalanmaz**;
+> disk arızası veya fidye yazılımı hem canlı veriyi hem yedeği siler.
 
 ### 6.2 Kurulum / yeniden kurulum
 
@@ -901,15 +917,14 @@ Unregister-ScheduledTask -TaskName 'BG-Backup-All' -Confirm:$false
 powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Backup-All.ps1
 ```
 
-Parametreler: `-DailyKeep`, `-WeeklyKeep`, `-MinFreeGb`, `-SkipSql`, `-SkipMail`,
-`-SkipIis`, `-SkipDns`. Çıkış kodu `0` = başarılı, `1` = en az bir bileşen
-başarısız (günlüğe ve `manifest.json`'a yazılır).
+Parametreler: `-MinFreeGb`, `-SkipSql`, `-SkipMail`, `-SkipIis`, `-SkipDns`.
+Çıkış kodu `0` = başarılı, `1` = en az bir bileşen başarısız (günlüğe ve
+`manifest.json`'a yazılır; **önceki yedek korunur**).
 
 ### 6.4 Yedek doğrulama
 
 ```powershell
-$set = (Get-ChildItem C:\Backups\Daily -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Restore-All.ps1 -Set $set -Verify
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Restore-All.ps1 -Set C:\Backups\Current -Verify
 ```
 
 Beklenen: her artefakt için `OK`, sonda `All artefacts verified.`
@@ -917,6 +932,7 @@ Beklenen: her artefakt için `OK`, sonda `All artefacts verified.`
 SQL yedeklerinin gerçekten geri yüklenebilir olduğunu ayrıca doğrulamak için:
 
 ```powershell
+$set = 'C:\Backups\Current'
 $c = New-Object System.Data.SqlClient.SqlConnection("Server=.;Integrated Security=SSPI;TrustServerCertificate=True")
 $c.Open()
 Get-ChildItem "$set\sql" -Filter *.bak | ForEach-Object {
@@ -933,7 +949,7 @@ $c.Close()
 yükler. Servis çalışırken geri yüklemeyi **reddeder**.
 
 ```powershell
-$set = 'C:\Backups\Daily\20261115-102008'
+$set = 'C:\Backups\Current'
 
 # Oyun veritabanı
 Stop-Service BackgammonServer
@@ -953,7 +969,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Restore-A
 ```
 
 `-Force` onay sorularını atlar (otomasyon için).
-
 ### 6.6 Oyun veritabanı tek başına
 
 ```powershell
@@ -1104,9 +1119,7 @@ do { Start-Sleep 5; $i = Get-ScheduledTaskInfo -TaskName 'BG-Backup-All' }
 while ($i.LastTaskResult -eq 267009)          # 267009 = hâlâ çalışıyor
 "result=$($i.LastTaskResult) (0 olmalı)"
 
-$set = (Get-ChildItem C:\Backups\Daily -Directory | Sort-Object Name -Descending |
-	Select-Object -First 1).FullName
-powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Restore-All.ps1 -Set $set -Verify
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Restore-All.ps1 -Set C:\Backups\Current -Verify
 ```
 
 Ek olarak IIS'in kendi geri alma noktasını da alın (yapılandırma değişikliği

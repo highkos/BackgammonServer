@@ -19,8 +19,6 @@ param(
 	[string]$TaskName = 'BG-Backup-All',
 	[string]$ScriptPath = 'C:\Services\Backup\Backup-All.ps1',
 	[string]$At = '03:45',
-	[int]$DailyKeep = 7,
-	[int]$WeeklyKeep = 4,
 	[int]$MinFreeGb = 5
 )
 
@@ -35,8 +33,6 @@ $arguments = @(
 	'-ExecutionPolicy Bypass'
 	'-NonInteractive'
 	'-File "{0}"' -f $ScriptPath
-	'-DailyKeep {0}' -f $DailyKeep
-	'-WeeklyKeep {0}' -f $WeeklyKeep
 	'-MinFreeGb {0}' -f $MinFreeGb
 ) -join ' '
 
@@ -63,5 +59,5 @@ Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
 	-Settings $settings -Principal $principal `
 	-Description 'Nightly full backup: SQL Server, MailEnable, IIS, DNS and the backgammon game database.' | Out-Null
 
-Write-Host "Registered '$TaskName' (daily at $At, keep $DailyKeep daily + $WeeklyKeep weekly)."
+Write-Host "Registered '$TaskName' (daily at $At, single set in C:\Backups\Current)."
 Get-ScheduledTask -TaskName $TaskName | Select-Object TaskName, State | Format-Table -AutoSize

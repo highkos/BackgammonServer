@@ -762,53 +762,64 @@ kütüphanesi ileride gerekirse aynı kod taşınarak yapılabilir.
 yeşil. Konsol istemci 10 senaryosu ayrıca korunur (kabul kanıtı olarak).
 
 ---
-## ADR-025 — Günlük otomatik yedekleme (ADR-021'i geçersiz kılar)
+## ADR-025 — Günlük otomatik yedekleme, tek set (ADR-021'i geçersiz kılar)
 
 **Bağlam.** ADR-021 otomatik yedeği kullanıcı talimatıyla kapatmıştı. Kullanıcı
 2026-11-15'te "yedekleme sunucuda fazla yer tutmayacaksa otomatik yedeklemeyi
-aktif et" dedi. Ölçüm yapıldı: tek sürücü C:, **37,5 GB boş**; yedeklenecek
-gerçek veri SQL kullanıcı DB'leri 736 MB, MailEnable posta kutuları 92 MB,
-IIS içeriği 128 MB.
+aktif et" dedi. Ölçüm: tek sürücü C:, **37,5 GB boş**; yedeklenecek gerçek veri
+SQL kullanıcı DB'leri 736 MB, MailEnable posta kutuları 92 MB, IIS içeriği
+128 MB.
 
 **Karar.** `BG-Backup-All` zamanlanmış görevi her gün **03:45**'te çalışır
-(`SYSTEM`, en yüksek yetki). Tek set **161 MB**, süre **25–90 s**.
-Saklama **kademeli**: son 7 günlük + son 4 haftalık (Pazar günleri `Weekly`
-altına kopyalanır) ≈ **1,8 GB**, yani boş alanın **%5'i**.
+(`SYSTEM`, en yüksek yetki). Tek set **161 MB**, süre **25–95 s**.
+
+**Saklama: TEK SET.** Kullanıcı 2026-11-15'te ikinci kez netleştirdi: *"Yedekleme
+günlük olacak ve bir önceki yedeklenen veri silinip, güncel yedeklenen dosya
+kalacak şekilde dizayn et. Başka bir yere depolanmayacak. Serverda alan sıkıntısı
+olduğundan eski yedekler silinip yeni yedek üzerine yazılacak şekilde organize
+et."* Bu talimat üzerine kademeli saklama (7 günlük + 4 haftalık) **kaldırıldı**;
+diskte her zaman yalnızca `C:\Backups\Current` bulunur, ayak izi sabit 161 MB.
 
 Kapsam: SQL Server (native sıkıştırmalı `.bak` + `CHECKSUM`), MailEnable
 (postoffices + config), IIS (`applicationHost.config` + 5 site içeriği), DNS
 zone'ları, Backgammon SQLite DB (`VACUUM INTO`, WAL güvenli).
 
 **Gerekçe.**
-- **Tek yedek tutulmaz.** Kullanıcı "önceki yedekleri silsin" dedi; ancak tek
-  kopya, bozulma/fidye senaryosunda işe yaramaz. 7+4 kademesi 1,8 GB'da
-  kalıyor, bu yüzden güvenlik tercih edildi. Kullanıcı isterse `-DailyKeep 1`
-  ile tek sete düşürülebilir.
+- **"Önce sil, sonra yaz" yerine staging + atomik yer değiştirme.** Yeni set
+  `C:\Backups\Staging` içinde kurulur; **tüm bileşenler başarılı olduktan
+  sonra** `Current` silinir ve staging `Current`'a taşınır. Sonuç kullanıcının
+  istediği gibi tek set; ama başarısız bir çalıştırma **önceki iyi yedeği
+  silmez**. Saf "önce sil" yaklaşımında yedekleme yarıda kalırsa hiç yedek
+  kalmazdı. Bedeli: çalışma süresince geçici olarak 2 set (~322 MB) diskte
+  durur, sonunda tek sete düşer.
 - **`VACUUM INTO` zorunlu.** SQLite WAL modunda düz dosya kopyası tutarsızdır
   (bkz. ADR-023, RUNBOOK §6.0).
 - **Manifest + SHA256.** Her set `manifest.json` içinde dosya başına hash
   taşır; `Restore-All.ps1 -Verify` geri yüklemeden önce doğrular. Sessizce
   bozuk bir yedeğe güvenmek en tehlikeli senaryodur.
 - **Bileşen hatası tüm yedeği düşürmez.** Hata günlüğe ve manifest'e yazılır,
-  çıkış kodu 1 olur; görev "başarısız" görünür ama diğer bileşenler yedeklenir.
-- **Alan koruması.** Boş alan 5 GB'ın altına düşerse en eski günlük set
-  silinir ve `ERROR` yazılır.
+  çıkış kodu 1 olur; staging atılır, önceki set korunur.
+- **Alan koruması.** Boş alan 5 GB'ın altındaysa çalışma **hiç başlamaz** ve
+  mevcut sete dokunulmaz. Yedek sonrası 5 GB altındaysa `WARN` yazılır (yedek
+  geçerlidir).
 
 **Doğrulama (2026-11-15, gerçek sunucu).**
-- Görev elle tetiklendi: `LastTaskResult=0`, 25 s, 161,1 MB, 14 artefakt.
-- `Restore-All.ps1 -Verify`: 14/14 `OK`.
-- `RESTORE VERIFYONLY ... WITH CHECKSUM`: 3/3 `VERIFY OK`.
-- Boş alan: 37,5 → 37,18 GB.
+- İlk çalıştırma: `LastTaskResult=0`, 94 s, 161,1 MB, 14 artefakt.
+- İkinci çalıştırma (üzerine yazma kanıtı): damga `20261115-114116` →
+  `20261115-114410`, diskte **1 set**, `Staging` boş, 14 artefakt, 0 problem.
+- `Restore-All.ps1 -Set C:\Backups\Current -Verify`: 14/14 `OK`.
+- Boş alan: 37,3 GB (değişmedi).
 
 **Sonuç / kalan risk.**
-- **R14 kısmen kapandı.** Artık günlük yedek var, ancak yedekler **aynı fiziksel
-  diskte** (`C:\Backups`). Disk arızası veya fidye yazılımı hem canlı veriyi hem
-  yedeği siler. **Açık risk:** yedeklerin saha dışına (başka sunucuya/nesne
-  depolamaya) kopyalanması. Kullanıcı onaylarsa `Weekly` setini SFTP/rsync ile
-  dışarıya taşıyan bir adım eklenebilir.
+- **R14 kısmen kapandı.** Günlük yedek var, ancak **tek nesil** var ve yedekler
+  **aynı fiziksel diskte** (`C:\Backups`). Disk arızası veya fidye yazılımı hem
+  canlı veriyi hem yedeği siler. Kullanıcı saha dışı kopyayı **istemedi**
+  (2026-11-15: "Başka bir yere depolanmayacak").
+- **Tek nesil riski (bilinçli kabul):** yedeğin alındığı andan itibaren 24 saat
+  içinde fark edilmeyen bir bozulmada geri dönülecek ikinci nesil yoktur.
+  Azaltma: `Restore-All.ps1 -Verify` her çalıştırmadan sonra çalıştırılabilir;
+  SQL yedekleri `CHECKSUM` ile alınır.
 - Yedekler **şifrelenmemiştir**; `C:\Backups` ACL'i yöneticiyle sınırlıdır.
-  Posta kutuları kişisel veri içerdiği için dışarıya kopyalama yapılırsa
-  şifreleme (7-Zip AES-256 veya DPAPI) eklenmelidir.
 
 ---
 ## ADR-026 — Aşama 2 sosyal özellikler tasarımı onaya sunuldu
