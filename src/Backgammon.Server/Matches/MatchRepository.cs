@@ -71,16 +71,7 @@ namespace Backgammon.Server.Matches
             try
             {
                 await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-                var existing = await db.Matches.FindAsync(new object[] { entity.Id }, cancellationToken).ConfigureAwait(false);
-                if (existing is null)
-                {
-                    db.Matches.Add(entity);
-                }
-                else
-                {
-                    db.Entry(existing).CurrentValues.SetValues(entity);
-                }
-
+                await UpsertAsync(db, entity, cancellationToken).ConfigureAwait(false);
                 await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -89,73 +80,100 @@ namespace Backgammon.Server.Matches
             }
         }
 
-        public async Task AppendDiceAsync(
-            string matchId,
-            int stateVersion,
-            byte die1,
-            byte die2,
-            bool isDouble,
-            DateTimeOffset now,
-            CancellationToken cancellationToken)
-        {
-            try
-            {
-                await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-                db.MatchDiceRolls.Add(new MatchDiceRollEntity
-                {
-                    MatchId = matchId,
-                    StateVersion = stateVersion,
-                    Die1 = die1,
-                    Die2 = die2,
-                    IsDouble = isDouble,
-                    CreatedAtUtc = now,
-                });
-                await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _log.LogError(ex, "Failed to append dice roll for match {MatchId}.", matchId);
-            }
-        }
-
-        public async Task AppendMovesAsync(
-            string matchId,
-            int stateVersion,
+        /// <summary>
+        /// Persists the match row and the moves of one turn in a single transaction. The
+        /// match actor calls this on the hot path, so it must stay one round-trip.
+        /// </summary>
+        public async Task SaveTurnAsync(
+            MatchEntity entity,
             string playerId,
             long clientSeq,
             IReadOnlyList<MoveDto> moves,
-            DateTimeOffset now,
             CancellationToken cancellationToken)
         {
-            if (moves is null || moves.Count == 0)
+            if (entity is null)
             {
-                return;
+                throw new ArgumentNullException(nameof(entity));
             }
 
             try
             {
                 await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
-                for (var i = 0; i < moves.Count; i++)
+                await UpsertAsync(db, entity, cancellationToken).ConfigureAwait(false);
+
+                if (moves is not null)
                 {
-                    db.MatchMoves.Add(new MatchMoveEntity
+                    for (var i = 0; i < moves.Count; i++)
                     {
-                        MatchId = matchId,
-                        StateVersion = stateVersion,
-                        PlayerId = playerId,
-                        ClientSeq = clientSeq,
-                        MoveIndex = i,
-                        From = moves[i].From,
-                        To = moves[i].To,
-                        Die = moves[i].Die,
-                        CreatedAtUtc = now,
-                    });
+                        db.MatchMoves.Add(new MatchMoveEntity
+                        {
+                            MatchId = entity.Id,
+                            StateVersion = entity.StateVersion,
+                            PlayerId = playerId,
+                            ClientSeq = clientSeq,
+                            MoveIndex = i,
+                            From = moves[i].From,
+                            To = moves[i].To,
+                            Die = moves[i].Die,
+                            CreatedAtUtc = entity.UpdatedAtUtc,
+                        });
+                    }
                 }
 
                 await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                _log.LogError(ex, "Failed to append moves for match {MatchId}.", matchId);
+                _log.LogError(ex, "Failed to persist turn for match {MatchId}.", entity.Id);
+            }
+        }
+
+        /// <summary>Persists the match row and the dice roll of one turn in a single transaction.</summary>
+        public async Task SaveDiceAsync(
+            MatchEntity entity,
+            byte die1,
+            byte die2,
+            bool isDouble,
+            CancellationToken cancellationToken)
+        {
+            if (entity is null)
+            {
+                throw new ArgumentNullException(nameof(entity));
+            }
+
+            try
+            {
+                await using var db = await _contextFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+                await UpsertAsync(db, entity, cancellationToken).ConfigureAwait(false);
+
+                db.MatchDiceRolls.Add(new MatchDiceRollEntity
+                {
+                    MatchId = entity.Id,
+                    StateVersion = entity.StateVersion,
+                    Die1 = die1,
+                    Die2 = die2,
+                    IsDouble = isDouble,
+                    CreatedAtUtc = entity.UpdatedAtUtc,
+                });
+
+                await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _log.LogError(ex, "Failed to persist dice roll for match {MatchId}.", entity.Id);
+            }
+        }
+
+        private static async Task UpsertAsync(BackgammonDbContext db, MatchEntity entity, CancellationToken cancellationToken)
+        {
+            var existing = await db.Matches.FindAsync(new object[] { entity.Id }, cancellationToken).ConfigureAwait(false);
+            if (existing is null)
+            {
+                db.Matches.Add(entity);
+            }
+            else
+            {
+                db.Entry(existing).CurrentValues.SetValues(entity);
             }
         }
 

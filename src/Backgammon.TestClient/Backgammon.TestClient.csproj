@@ -12,6 +12,14 @@
   <ItemGroup>
 	<ProjectReference Include="..\Backgammon.Client\Backgammon.Client.csproj" />
 	<ProjectReference Include="..\Backgammon.Contracts\Backgammon.Contracts.csproj" />
+	<ProjectReference Include="..\Backgammon.Rules\Backgammon.Rules.csproj" />
+	<!-- Build-order only: the scenarios launch the real server process. -->
+	<ProjectReference Include="..\Backgammon.Server\Backgammon.Server.csproj" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+
+  <ItemGroup>
+	<!-- The xUnit integration tests reuse the scenario harness instead of duplicating it. -->
+	<InternalsVisibleTo Include="Backgammon.Tests" />
   </ItemGroup>
 
 </Project>

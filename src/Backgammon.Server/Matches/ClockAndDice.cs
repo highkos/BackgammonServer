@@ -53,7 +53,7 @@ namespace Backgammon.Server.Matches
                 return (3, 4);
             }
 
-            var value = _sequence[Interlocked.Increment(ref _index) % _sequence.Length];
+            var value = _sequence[(Interlocked.Increment(ref _index) - 1) % _sequence.Length];
             return value;
         }
     }

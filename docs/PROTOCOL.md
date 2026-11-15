@@ -448,6 +448,28 @@ Kurallar:
 - `Message` alanı kullanıcıya gösterilebilir, kısa ve PII içermez.
 - Sunucu logunda `CorrelationId` ile eşleşen tam hata tutulur.
 
+### 7.1 Hata kodunun tel formatı (uygulama detayı)
+
+MagicOnion'ın `StreamingHub` hata işleyicisi **gRPC trailer'larını istemciye iletmez**; yalnızca
+`ReturnStatusException` üzerinden gelen `StatusCode` + `Detail` metnini korur, diğer tüm
+istisnaları `Internal` durumuna çevirir. Bu yüzden uygulama katmanındaki hata kodu, gRPC
+`Detail` alanına şu biçimde yazılır:
+
+```
+<sayısal hata kodu>|<kullanıcıya gösterilebilir mesaj>
+```
+
+Örnek: `2003|Durum sürümü eskimiş; tam snapshot gönderildi.`
+
+- Sunucu tarafı: `GameErrorFilterAttribute` (streaming hub) ve `ServiceErrorFilterAttribute`
+  (unary servis) `GameException`'ı yakalar, `ReturnStatusException(status, GameErrorDetail.Format(code, message))`
+  fırlatır. Filtreler `AddMagicOnion(options => options.GlobalStreamingHubFilters / GlobalFilters)`
+  ile **global** kaydedilir; sınıf seviyesindeki nitelik MagicOnion tarafından uygulanmaz.
+- İstemci tarafı: `BackgammonClient` önce `GameErrorDetail.TryParse(exception.Status.Detail)`
+  dener, başarısız olursa eski yöntem olarak trailer'lara düşer (unary çağrılar için).
+- `MagicOnionOptions.IsReturnExceptionStackTraceInErrorDetail` varsayılan `false` bırakılır;
+  böylece yığın izi hiçbir koşulda istemciye sızmaz.
+
 ## 8. Yeniden bağlanma ve kurtarma akışı
 
 ```mermaid

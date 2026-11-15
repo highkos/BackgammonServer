@@ -243,7 +243,13 @@ static void ConfigureServices(WebApplicationBuilder builder)
 
     services.AddAuthorization();
 
-    services.AddMagicOnion();
+    services.AddMagicOnion(options =>
+    {
+        // MagicOnion only inspects method-level attributes when it builds a streaming hub
+        // handler, so the error filters must be registered globally to apply to every method.
+        options.GlobalStreamingHubFilters.Add<GameErrorFilterAttribute>();
+        options.GlobalFilters.Add<ServiceErrorFilterAttribute>();
+    });
 }
 
 static void ConfigurePipeline(WebApplication app)
@@ -282,4 +288,11 @@ static void InitializeDatabase(WebApplication app)
     var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<BackgammonDbContext>>();
     using var db = factory.CreateDbContext();
     db.Database.EnsureCreated();
+
+    // SQLite defaults to the rollback journal, which serialises every commit behind an
+    // fsync. With one writer per active match that turns into seconds of latency, so the
+    // database runs in WAL mode (persisted in the file) with a generous busy timeout.
+    db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
+    db.Database.ExecuteSqlRaw("PRAGMA synchronous=NORMAL;");
+    db.Database.ExecuteSqlRaw("PRAGMA busy_timeout=15000;");
 }

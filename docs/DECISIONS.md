@@ -677,3 +677,87 @@ istenmiyor.
   ile göreve bağlanır.
 
 ---
+
+## ADR-022 — Hata taşıma: `ReturnStatusException` + global filtre
+
+**Bağlam.** Aşama 1 entegrasyon testlerinde istemci, sunucunun döndürdüğü
+`ErrorCode` değerlerini hiç göremedi; her hata `Internal` olarak geliyordu.
+MagicOnion kaynak kodu incelendiğinde `StreamingHub.HandleException`'ın
+**yalnızca `ReturnStatusException`** istisnasını istemciye ilettiği, diğer tüm
+istisnaları `StatusCode.Internal` + sabit bir metne çevirdiği ve **gRPC
+trailer'larını attığı** doğrulandı. Ayrıca `StreamingHubHandler` filtreleri
+`handlerOptions.GlobalStreamingHubFilters` + **metot seviyesindeki**
+niteliklerden kuruyor; hub sınıfına konan nitelik uygulanmıyor.
+
+**Karar.**
+1. Uygulama hataları `GameException` (kod + mesaj) olarak fırlatılır.
+2. `GameErrorFilterAttribute` (streaming hub) ve `ServiceErrorFilterAttribute`
+   (unary servis) bunları yakalayıp
+   `ReturnStatusException(status, "<kod>|<mesaj>")` fırlatır.
+3. Filtreler `AddMagicOnion(options => { options.GlobalStreamingHubFilters.Add<...>();
+   options.GlobalFilters.Add<...>(); })` ile **global** kaydedilir.
+4. İstemci `GameErrorDetail.TryParse(status.Detail)` ile kodu çözer; trailer
+   okuma yolu yalnızca unary çağrılar için yedek olarak kalır.
+5. `IsReturnExceptionStackTraceInErrorDetail` varsayılan `false` bırakılır.
+
+**Gerekçe.** MagicOnion'ın kendi davranışı değiştirilemez; kod taşımak için
+desteklenen tek kanal `ReturnStatusException.Detail`. Global kayıt, her hub
+metoduna nitelik ekleme hatasını ortadan kaldırır.
+
+**Sonuç.** Tel formatı `docs/PROTOCOL.md` §7.1'de belgelendi. Yığın izi
+sızmıyor; `illegal-move` senaryosu bunu ayrıca doğruluyor.
+
+---
+
+## ADR-023 — SQLite WAL + tur başına tek işlemde kalıcılık
+
+**Bağlam.** 200 eşzamanlı maç yük testinde `database is locked` ve
+`-shm` dosyası kilit hataları görüldü. Nedenler: (a) bağlantı dizesindeki
+`Cache=Shared` tüm yazıcıları serileştiriyordu, (b) her tur için maç satırı,
+zar satırları ve hamle satırları **ayrı** işlemlerde yazılıyordu.
+
+**Karar.**
+- Bağlantı dizesinden `Cache=Shared` kaldırıldı; veritabanı açılışında
+  `PRAGMA journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=15000`
+  uygulanır.
+- `MatchRepository`'ye `SaveTurnAsync` (maç satırı + hamleler **tek** işlem)
+  ve `SaveDiceAsync` (maç satırı + zarlar **tek** işlem) eklendi;
+  `AppendDiceAsync`/`AppendMovesAsync` kaldırıldı.
+- `MatchSession.BeginTurnAsync` artık ayrıca yazmıyor (çift yazma yok).
+
+**Gerekçe.** WAL okuyucuları yazıcıdan ayırır; tek işlem ise yarım kalmış tur
+kaydı olasılığını ortadan kaldırır ve kilit süresini kısaltır.
+
+**Sonuç.** Yük testi 200 maçta hatasız tamamlandı. Yedekleme prosedürü
+`RUNBOOK.md` §6.0'da WAL'e göre güncellendi (`VACUUM INTO` zorunlu).
+
+---
+
+## ADR-024 — Test stratejisi: birim + gerçek sunucuya karşı entegrasyon
+
+**Bağlam.** Kabul kriterleri hem birim testleri hem "gerçek sunucuya karşı"
+entegrasyon testleri istiyor. Konsol `Backgammon.TestClient` senaryoları zaten
+bu işi yapıyordu, ancak `dotnet test` yeşil olmadan Aşama 1 kapanmıyor.
+
+**Karar.**
+- `tests\Backgammon.Tests` (xUnit) iki katman içerir:
+  - **Birim**: `PlaceholderRulesTests`, `MatchSessionTests`,
+    `AuthAndRateLimiterTests` — sahte saat, kayıt tutan notifier, geçici SQLite.
+  - **Entegrasyon**: `IntegrationTests` — `ServerHarness` ile **gerçek sunucu
+    süreci** başlatır, gerçek TCP bağlantısı ve gerçek `BackgammonClient`
+    kullanır.
+- Senaryo altyapısı **kopyalanmaz**: `Backgammon.TestClient` projesine
+  `<InternalsVisibleTo Include="Backgammon.Tests" />` eklendi ve test projesi
+  Exe'i proje referansıyla kullanıyor.
+- Entegrasyon testleri tek bir paylaşılan sunucuyu (`ServerFixture`,
+  `[Collection]`) kullanır; yalnızca özel yapılandırma gerektiren iki test
+  (yavaş bot, yeniden başlatma) kendi sunucusunu başlatır.
+
+**Gerekçe.** Aynı senaryo kodunun iki kopyası bakım yükü ve sürüklenme riski
+yaratır. `InternalsVisibleTo` en küçük müdahaledir; ayrı bir `Backgammon.Testing`
+kütüphanesi ileride gerekirse aynı kod taşınarak yapılabilir.
+
+**Sonuç.** `dotnet test` 73 test çalıştırır (66 birim + 7 entegrasyon), hepsi
+yeşil. Konsol istemci 10 senaryosu ayrıca korunur (kabul kanıtı olarak).
+
+---

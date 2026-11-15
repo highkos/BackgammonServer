@@ -818,6 +818,19 @@ değerler boştur. Gerçek dosya `appsettings.Secrets.json` adıyla tutulur ve
 
 ## 6. Yedekleme ve geri yükleme
 
+### 6.0 SQLite WAL modu — yedeklemeden önce okuyun
+
+Sunucu, eşzamanlı yazıcıları serileştirmemek için veritabanını **WAL modunda**
+açar (`PRAGMA journal_mode=WAL`, `synchronous=NORMAL`, `busy_timeout=15000`).
+Bunun iki sonucu vardır:
+
+- Veritabanı klasöründe `backgammon.db` yanında `backgammon.db-wal` ve
+  `backgammon.db-shm` dosyaları **normaldir** ve silinmemelidir.
+- **Çalışırken `backgammon.db` dosyasını düz `Copy-Item` ile kopyalamayın.** WAL dosyasındaki son
+  işlemler kopyaya girmez ve tutarsız bir yedek elde edersiniz. Her zaman
+  aşağıdaki `VACUUM INTO` yöntemini (veya servisi durdurup üç dosyayı birlikte
+  kopyalamayı) kullanın.
+
 ### 6.1 Yedekleme betiği
 
 `scripts\backup.ps1`:

@@ -21,6 +21,7 @@
 
   <ItemGroup>
 	<PackageReference Include="MagicOnion.Client" />
+	<PackageReference Include="Grpc.Net.Client" />
 	<PackageReference Include="MessagePack" />
   </ItemGroup>
 

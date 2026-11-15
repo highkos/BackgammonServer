@@ -17,6 +17,7 @@ namespace Backgammon.Server.Services
     /// Unary identity service. <see cref="GuestLoginAsync"/> is anonymous; the other two
     /// require a bearer token.
     /// </summary>
+    [ServiceErrorFilter]
     public sealed class BackgammonAuthService : ServiceBase<IBackgammonAuthService>, IBackgammonAuthService
     {
         private readonly PlayerService _players;

@@ -303,17 +303,22 @@ seçilir. Yer tutucudan gerçeğe geçiş **tek satırlık DI kaydı** ile olur.
 
 ## Testler
 
-| Tür | Kapsam |
-| --- | --- |
-| Birim | Maç durum makinesi, idempotent hamle, eski sürüm, geçersiz hamle |
-| Entegrasyon | İki istemci eşleşme + maç, kopma/geri dönme, hükmen, bot, yeniden başlatma |
-| Konsol | Tüm senaryolar `PASS`/`FAIL` |
-| Yük | 200 eşzamanlı maç (400 bağlantı), rastgele kopmalar |
+| Tür | Kapsam | Nerede |
+| --- | --- | --- |
+| Birim | Kural sözleşmesi, maç durum makinesi, idempotent hamle, eski sürüm, geçersiz hamle, kimlik/hız sınırı | `tests\Backgammon.Tests` |
+| Entegrasyon | Gerçek sunucu sürecine karşı: iki istemci eşleşme + maç, kopma/geri dönme, hükmen, bot, yavaş bot, yeniden başlatma | `tests\Backgammon.Tests` |
+| Konsol | Tüm senaryolar `PASS`/`FAIL` (kabul kanıtı) | `src\Backgammon.TestClient` |
+| Yük | 200 eşzamanlı maç (400 bağlantı), rastgele kopmalar | `--scenario load-200` |
 
 ```powershell
 dotnet test
 dotnet run --project src\Backgammon.TestClient -- --scenario all
 ```
+
+`dotnet test` 73 test çalıştırır (66 birim + 7 entegrasyon). Entegrasyon testleri
+gerçek `Backgammon.Server` sürecini başlatır, bu yüzden toplam süre ~40 s'dir.
+Konsol istemci senaryoları ayrıca korunur; `--scenario all` 10 senaryoyu
+sırayla çalıştırır (~3,5 dk).
 
 ---
 

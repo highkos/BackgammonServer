@@ -515,7 +515,7 @@ namespace Backgammon.Server.Matches
 
             CancelTurnTimer();
 
-            await _repository.AppendMovesAsync(MatchId, _state.StateVersion, message.PlayerId, submission.ClientSeq, submission.Moves ?? Array.Empty<MoveDto>(), now, _shutdown.Token).ConfigureAwait(false);
+            await _repository.SaveTurnAsync(BuildEntity(now, finished: false), message.PlayerId, submission.ClientSeq, submission.Moves ?? Array.Empty<MoveDto>(), _shutdown.Token).ConfigureAwait(false);
 
             var turnResult = new TurnResultDto
             {
@@ -675,10 +675,9 @@ namespace Backgammon.Server.Matches
             StartTurnTimer();
 
             var now = _clock.UtcNow;
-            await _repository.AppendDiceAsync(MatchId, _state.StateVersion, die1, die2, isDouble, now, _shutdown.Token).ConfigureAwait(false);
+            await _repository.SaveDiceAsync(BuildEntity(now, finished: false), die1, die2, isDouble, _shutdown.Token).ConfigureAwait(false);
 
             Broadcast(MatchEventKind.TurnStarted, null, includeState: true);
-            await PersistAsync().ConfigureAwait(false);
 
             var currentPlayer = _state.Turn == CheckerColor.White ? _white : _black;
             if (currentPlayer.IsBot)
@@ -960,7 +959,12 @@ namespace Backgammon.Server.Matches
 
         private Task PersistAsync(DateTimeOffset now, bool finished)
         {
-            var entity = new MatchEntity
+            return _repository.SaveMatchAsync(BuildEntity(now, finished), _shutdown.Token);
+        }
+
+        private MatchEntity BuildEntity(DateTimeOffset now, bool finished)
+        {
+            return new MatchEntity
             {
                 Id = MatchId,
                 WhitePlayerId = _white.PlayerId,
@@ -980,8 +984,6 @@ namespace Backgammon.Server.Matches
                 FinishedAtUtc = finished ? now : (DateTimeOffset?)null,
                 RatingApplied = _ratingApplied,
             };
-
-            return _repository.SaveMatchAsync(entity, _shutdown.Token);
         }
 
         private Task<T> RequestAsync<T>(MatchMessage<T> message, CancellationToken cancellationToken)

@@ -67,6 +67,7 @@ namespace Backgammon.Server.Hubs
     /// The single realtime hub. Every method re-checks authorization: a player may only
     /// act on a match they are seated in.
     /// </summary>
+    [GameErrorFilter]
     public sealed class BackgammonHub : StreamingHubBase<IBackgammonHub, IBackgammonHubReceiver>, IBackgammonHub
     {
         private readonly MatchSessionRegistry _matches;

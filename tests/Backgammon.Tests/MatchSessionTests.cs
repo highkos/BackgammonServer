@@ -1,0 +1,412 @@
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Backgammon.Contracts.Dto;
+using Backgammon.Contracts.Protocol;
+using Backgammon.Server.Configuration;
+using Backgammon.Server.Infrastructure;
+using Backgammon.Server.Matches;
+using Backgammon.Tests.Support;
+using Microsoft.EntityFrameworkCore;
+
+namespace Backgammon.Tests
+{
+    /// <summary>
+    /// Unit tests for the authoritative match actor. They drive the real
+    /// <see cref="MatchSession"/> with a manual clock, a fixed dice roller and a
+    /// recording notifier, so every assertion is about server behaviour only.
+    /// </summary>
+    public sealed class MatchSessionTests
+    {
+        private const string White = "p_white";
+        private const string Black = "p_black";
+
+        [Fact]
+        public async Task Begin_RollsDiceAndStartsWhitesTurn()
+        {
+            await using var db = TestDatabase.Create();
+            await using var session = new SessionBuilder(db).WithDice((3, 4)).Build();
+
+            await session.BeginAsync();
+            await Wait.UntilAsync(() => session.StateVersion > 0, "the opening turn started");
+
+            var snapshot = await session.GetSnapshotAsync(White, CancellationToken.None);
+
+            Assert.Equal(MatchPhase.Playing, snapshot.State.Phase);
+            Assert.Equal(CheckerColor.White, snapshot.State.Turn);
+            Assert.NotNull(snapshot.State.Dice);
+            Assert.Equal(3, snapshot.State.Dice!.Die1);
+            Assert.Equal(4, snapshot.State.Dice.Die2);
+            Assert.False(snapshot.State.Dice.IsDouble);
+            Assert.True(snapshot.YouAreWhite);
+        }
+
+        [Fact]
+        public async Task SubmitTurn_AppliesTheTurnAndPassesTheDice()
+        {
+            await using var db = TestDatabase.Create();
+            await using var session = new SessionBuilder(db).WithDice((3, 4), (6, 1)).Build();
+            await session.BeginAsync();
+            var start = await WaitForTurnAsync(session, CheckerColor.White);
+
+            var result = await session.SubmitTurnAsync(White, Turn(start, 1, new MoveDto { From = 11, To = 8, Die = 3 }), CancellationToken.None);
+
+            Assert.False(result.WasDuplicate);
+            Assert.Equal(4, result.State.Board.Points[11].Count);
+            Assert.Equal(1, result.State.Board.Points[8].Count);
+
+            // The turn result reflects the state right after the move; the next turn's
+            // dice arrive with the following TurnStarted event.
+            var next = await WaitForTurnAsync(session, CheckerColor.Black);
+            Assert.Equal(6, next.Dice!.Die1);
+            Assert.Equal(1, next.Dice.Die2);
+        }
+
+        [Fact]
+        public async Task SubmitTurn_RejectsThePlayerWhoIsNotOnTurn()
+        {
+            await using var db = TestDatabase.Create();
+            await using var session = new SessionBuilder(db).Build();
+            await session.BeginAsync();
+            var start = await WaitForTurnAsync(session, CheckerColor.White);
+
+            var error = await Assert.ThrowsAsync<GameException>(
+                () => session.SubmitTurnAsync(Black, Turn(start, 1, new MoveDto { From = 12, To = 9, Die = 3 }), CancellationToken.None));
+
+            Assert.Equal(ErrorCode.NotYourTurn, error.Code);
+        }
+
+        [Fact]
+        public async Task SubmitTurn_RejectsAnIllegalMove()
+        {
+            await using var db = TestDatabase.Create();
+            await using var session = new SessionBuilder(db).WithDice((3, 4)).Build();
+            await session.BeginAsync();
+            var start = await WaitForTurnAsync(session, CheckerColor.White);
+
+            var error = await Assert.ThrowsAsync<GameException>(
+                () => session.SubmitTurnAsync(White, Turn(start, 1, new MoveDto { From = 11, To = 9, Die = 3 }), CancellationToken.None));
+
+            Assert.Equal(ErrorCode.IllegalMove, error.Code);
+            Assert.Equal(start.StateVersion, session.StateVersion);
+        }
+
+        [Fact]
+        public async Task SubmitTurn_RejectsAStaleStateVersionAndPushesAResync()
+        {
+            await using var db = TestDatabase.Create();
+            var builder = new SessionBuilder(db).WithDice((3, 4));
+            await using var session = builder.Build();
+            await session.BeginAsync();
+            var start = await WaitForTurnAsync(session, CheckerColor.White);
+
+            var submission = Turn(start, 1, new MoveDto { From = 11, To = 8, Die = 3 });
+            submission.ExpectedStateVersion = start.StateVersion - 1;
+
+            var error = await Assert.ThrowsAsync<GameException>(
+                () => session.SubmitTurnAsync(White, submission, CancellationToken.None));
+
+            Assert.Equal(ErrorCode.StaleStateVersion, error.Code);
+            Assert.Single(builder.Notifier.OfKind(MatchEventKind.StateResync));
+        }
+
+        [Fact]
+        public async Task SubmitTurn_IsIdempotentForARepeatedClientSeq()
+        {
+            await using var db = TestDatabase.Create();
+            await using var session = new SessionBuilder(db).WithDice((3, 4), (6, 1)).Build();
+            await session.BeginAsync();
+            var start = await WaitForTurnAsync(session, CheckerColor.White);
+
+            var submission = Turn(start, 7, new MoveDto { From = 11, To = 8, Die = 3 });
+            var first = await session.SubmitTurnAsync(White, submission, CancellationToken.None);
+            var versionAfterFirst = session.StateVersion;
+
+            var second = await session.SubmitTurnAsync(White, submission, CancellationToken.None);
+
+            Assert.False(first.WasDuplicate);
+            Assert.True(second.WasDuplicate);
+            Assert.Equal(versionAfterFirst, session.StateVersion);
+            Assert.Equal(4, second.State.Board.Points[11].Count);
+        }
+
+        [Fact]
+        public async Task Disconnect_PausesTheMatchAndRejectsTurns()
+        {
+            await using var db = TestDatabase.Create();
+            await using var session = new SessionBuilder(db).Build();
+            await session.BeginAsync();
+            var start = await WaitForTurnAsync(session, CheckerColor.White);
+            await session.JoinAsync(White, CancellationToken.None);
+            await session.JoinAsync(Black, CancellationToken.None);
+
+            await session.NotifyDisconnectedAsync(Black);
+            await Wait.UntilAsync(() => IsPausedAsync(session), "the match paused");
+
+            var error = await Assert.ThrowsAsync<GameException>(
+                () => session.SubmitTurnAsync(White, Turn(start, 1, new MoveDto { From = 11, To = 8, Die = 3 }), CancellationToken.None));
+
+            Assert.Equal(ErrorCode.OpponentDisconnected, error.Code);
+        }
+
+        [Fact]
+        public async Task Reconnect_ResumesThePausedMatch()
+        {
+            await using var db = TestDatabase.Create();
+            await using var session = new SessionBuilder(db).Build();
+            await session.BeginAsync();
+            await WaitForTurnAsync(session, CheckerColor.White);
+            await session.JoinAsync(White, CancellationToken.None);
+            await session.JoinAsync(Black, CancellationToken.None);
+
+            await session.NotifyDisconnectedAsync(Black);
+            await Wait.UntilAsync(() => IsPausedAsync(session), "the match paused");
+
+            var snapshot = await session.JoinAsync(Black, CancellationToken.None);
+
+            Assert.False(snapshot.State.IsPaused);
+            Assert.Equal(MatchPhase.Playing, snapshot.State.Phase);
+        }
+
+        [Fact]
+        public async Task GraceExpiry_ForfeitsThePlayerWhoDidNotReturn()
+        {
+            await using var db = TestDatabase.Create();
+            var builder = new SessionBuilder(db).With(o => o.DisconnectGraceSeconds = 1);
+            await using var session = builder.Build();
+            await session.BeginAsync();
+            await WaitForTurnAsync(session, CheckerColor.White);
+            await session.JoinAsync(White, CancellationToken.None);
+            await session.JoinAsync(Black, CancellationToken.None);
+
+            await session.NotifyDisconnectedAsync(Black);
+            await Wait.UntilAsync(() => session.Phase == MatchPhase.Finished, "the grace period expired", 15000);
+
+            var snapshot = await session.GetSnapshotAsync(White, CancellationToken.None);
+
+            Assert.Equal(MatchPhase.Finished, snapshot.State.Phase);
+            Assert.Equal(CheckerColor.White, snapshot.State.Winner);
+            Assert.Equal(MatchEndReason.DisconnectForfeit, snapshot.State.EndReason);
+            Assert.Single(builder.Notifier.OfKind(MatchEventKind.PlayerForfeited));
+        }
+
+        [Fact]
+        public async Task TurnTimeout_ForfeitsWhenTheRuleIsForfeit()
+        {
+            await using var db = TestDatabase.Create();
+            var builder = new SessionBuilder(db).With(o =>
+            {
+                o.TurnSeconds = 1;
+                o.TurnTimeoutRule = TurnTimeoutRule.Forfeit;
+            });
+
+            await using var session = builder.Build();
+            await session.BeginAsync();
+            await Wait.UntilAsync(() => session.Phase == MatchPhase.Finished, "the turn timer expired", 15000);
+
+            var snapshot = await session.GetSnapshotAsync(White, CancellationToken.None);
+
+            Assert.Equal(MatchEndReason.TurnTimeout, snapshot.State.EndReason);
+            Assert.Equal(CheckerColor.Black, snapshot.State.Winner);
+            Assert.Single(builder.Notifier.OfKind(MatchEventKind.TurnTimedOut));
+        }
+
+        [Fact]
+        public async Task TurnTimeout_AutoPassPlaysForThePlayer()
+        {
+            await using var db = TestDatabase.Create();
+            var builder = new SessionBuilder(db).With(o =>
+            {
+                o.TurnSeconds = 1;
+                o.TurnTimeoutRule = TurnTimeoutRule.AutoPass;
+                o.MaxConsecutiveTimeouts = 20;
+            });
+
+            await using var session = builder.Build();
+            await session.BeginAsync();
+            await WaitForTurnAsync(session, CheckerColor.White);
+
+            await Wait.UntilAsync(
+                () => builder.Notifier.OfKind(MatchEventKind.TurnTimedOut).Count > 0,
+                "the turn timer expired",
+                15000);
+
+            await Wait.UntilAsync(
+                () => builder.Notifier.OfKind(MatchEventKind.TurnApplied).Count > 0,
+                "the server played the turn on the player's behalf",
+                15000);
+
+            Assert.Equal(MatchPhase.Playing, session.Phase);
+        }
+
+        [Fact]
+        public async Task SlowBot_DoesNotBlockDisconnectOrTimeoutHandling()
+        {
+            await using var db = TestDatabase.Create();
+            var bot = new HangingBotBrain();
+            var builder = new SessionBuilder(db)
+                .WithDice((3, 4), (6, 1))
+                .WithBot(bot)
+                .WithBlackBot()
+                .With(o => o.BotComputeTimeoutMs = 120000);
+
+            await using var session = builder.Build();
+            await session.BeginAsync();
+            var start = await WaitForTurnAsync(session, CheckerColor.White);
+            await session.JoinAsync(White, CancellationToken.None);
+            await session.JoinAsync(Black, CancellationToken.None);
+
+            // Hand the turn to the bot; it will hang inside ChooseTurnAsync.
+            await session.SubmitTurnAsync(White, Turn(start, 1, new MoveDto { From = 11, To = 8, Die = 3 }), CancellationToken.None);
+            await Wait.UntilAsync(() => bot.Calls > 0, "the bot started thinking", 10000);
+
+            // The channel must still be responsive while the bot is stuck.
+            await session.NotifyDisconnectedAsync(White);
+            await Wait.UntilAsync(
+                () => builder.Notifier.OfKind(MatchEventKind.PlayerDisconnected).Count > 0,
+                "the disconnect was processed while the bot was still thinking",
+                5000);
+
+            var snapshot = await session.GetSnapshotAsync(Black, CancellationToken.None);
+            Assert.True(snapshot.State.IsPaused);
+
+            bot.Release();
+        }
+
+        [Fact]
+        public async Task QuickChat_RejectsAnUnknownIdentifier()
+        {
+            await using var db = TestDatabase.Create();
+            await using var session = new SessionBuilder(db).Build();
+            await session.BeginAsync();
+            await WaitForTurnAsync(session, CheckerColor.White);
+
+            var error = await Assert.ThrowsAsync<GameException>(
+                () => session.QuickChatAsync(White, "not-a-real-id", CancellationToken.None));
+
+            Assert.Equal(ErrorCode.UnknownQuickChatId, error.Code);
+        }
+
+        [Fact]
+        public async Task QuickChat_BroadcastsAKnownIdentifier()
+        {
+            await using var db = TestDatabase.Create();
+            var builder = new SessionBuilder(db);
+            await using var session = builder.Build();
+            await session.BeginAsync();
+            await WaitForTurnAsync(session, CheckerColor.White);
+
+            var known = QuickChatCatalog.Hello;
+            var matchEvent = await session.QuickChatAsync(White, known, CancellationToken.None);
+
+            Assert.Equal(MatchEventKind.QuickChat, matchEvent.Kind);
+            Assert.Equal(known, matchEvent.Detail);
+            Assert.Single(builder.Notifier.OfKind(MatchEventKind.QuickChat));
+        }
+
+        [Fact]
+        public async Task Abort_MarksTheMatchAbortedWithoutARatingChange()
+        {
+            await using var db = TestDatabase.Create();
+            await using var session = new SessionBuilder(db).Build();
+            await session.BeginAsync();
+            await WaitForTurnAsync(session, CheckerColor.White);
+
+            await session.AbortAsync(MatchEndReason.ServerAborted);
+            await Wait.UntilAsync(() => session.Phase == MatchPhase.Aborted, "the match aborted");
+
+            var snapshot = await session.GetSnapshotAsync(White, CancellationToken.None);
+            Assert.Equal(MatchPhase.Aborted, snapshot.State.Phase);
+            Assert.Equal(MatchEndReason.ServerAborted, snapshot.State.EndReason);
+        }
+
+        [Fact]
+        public async Task Persistence_RecordsTheMatchDiceAndMoves()
+        {
+            await using var db = TestDatabase.Create();
+            await using var session = new SessionBuilder(db).WithDice((3, 4), (6, 1)).Build();
+            await session.BeginAsync();
+            var start = await WaitForTurnAsync(session, CheckerColor.White);
+
+            await session.SubmitTurnAsync(White, Turn(start, 1, new MoveDto { From = 11, To = 8, Die = 3 }), CancellationToken.None);
+            await Wait.UntilAsync(() => session.StateVersion >= start.StateVersion + 2, "the next turn started");
+
+            await using var context = db.CreateContext();
+
+            var match = await context.Matches.AsNoTracking().SingleAsync(m => m.Id == session.MatchId);
+            Assert.Equal(MatchPhase.Playing, match.Phase);
+            Assert.Equal(session.StateVersion, match.StateVersion);
+            Assert.False(string.IsNullOrWhiteSpace(match.StateJson));
+
+            var dice = await context.MatchDiceRolls.AsNoTracking().Where(d => d.MatchId == session.MatchId).ToListAsync();
+            Assert.Equal(2, dice.Count);
+            Assert.Contains(dice, d => d.Die1 == 3 && d.Die2 == 4);
+
+            var moves = await context.MatchMoves.AsNoTracking().Where(m => m.MatchId == session.MatchId).ToListAsync();
+            var move = Assert.Single(moves);
+            Assert.Equal(White, move.PlayerId);
+            Assert.Equal(1, move.ClientSeq);
+            Assert.Equal(11, move.From);
+            Assert.Equal(8, move.To);
+            Assert.Equal(3, move.Die);
+        }
+
+        [Fact]
+        public async Task Persistence_SerializedStateRoundTrips()
+        {
+            await using var db = TestDatabase.Create();
+            await using var session = new SessionBuilder(db).Build();
+            await session.BeginAsync();
+            var start = await WaitForTurnAsync(session, CheckerColor.White);
+
+            var json = MatchRepository.SerializeState(start);
+            var restored = MatchRepository.DeserializeState(json);
+
+            Assert.NotNull(restored);
+            Assert.Equal(start.MatchId, restored!.MatchId);
+            Assert.Equal(start.StateVersion, restored.StateVersion);
+            Assert.Equal(start.Turn, restored.Turn);
+            Assert.Equal(start.Board.Points[11].Count, restored.Board.Points[11].Count);
+        }
+
+        [Fact]
+        public void DeserializeState_ReturnsNullForGarbage()
+        {
+            Assert.Null(MatchRepository.DeserializeState(null));
+            Assert.Null(MatchRepository.DeserializeState("   "));
+            Assert.Null(MatchRepository.DeserializeState("{not json"));
+        }
+
+        private static async Task<bool> IsPausedAsync(MatchSession session)
+        {
+            var snapshot = await session.GetSnapshotAsync(White, CancellationToken.None).ConfigureAwait(false);
+            return snapshot.State.IsPaused;
+        }
+
+        private static async Task<MatchStateDto> WaitForTurnAsync(MatchSession session, CheckerColor color)
+        {
+            MatchStateDto? state = null;
+            await Wait.UntilAsync(
+                async () =>
+                {
+                    state = (await session.GetSnapshotAsync(White, CancellationToken.None).ConfigureAwait(false)).State;
+                    return state.Phase == MatchPhase.Playing && state.Turn == color && state.Dice is not null;
+                },
+                "it is " + color + "'s turn with dice rolled");
+
+            return state!;
+        }
+
+        private static TurnSubmissionDto Turn(MatchStateDto state, long clientSeq, params MoveDto[] moves)
+        {
+            return new TurnSubmissionDto
+            {
+                MatchId = state.MatchId,
+                ClientSeq = clientSeq,
+                ExpectedStateVersion = state.StateVersion,
+                Moves = moves,
+            };
+        }
+    }
+}
