@@ -79,7 +79,7 @@ namespace Backgammon.Tests
         }
     }
 
-    public sealed class ContentFilterTests
+    public sealed class PlaceholderContentFilterTests
     {
         private readonly PlaceholderContentFilter _filter = new PlaceholderContentFilter();
 

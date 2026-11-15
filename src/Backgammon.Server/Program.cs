@@ -255,7 +255,39 @@ static void ConfigureServices(WebApplicationBuilder builder)
     services.AddHostedService<MatchRestoreService>();
 
     // ---- Stage 2: chat ---------------------------------------------------
-    services.AddSingleton<IContentFilter, PlaceholderContentFilter>();
+    services.AddSingleton<IContentFilter>(sp =>
+    {
+        var filterOptions = sp.GetRequiredService<IOptions<ChatOptions>>().Value.Filter;
+        var logger = sp.GetRequiredService<ILoggerFactory>().CreateLogger("ContentFilter");
+
+        if (string.Equals(filterOptions.Provider, "Placeholder", StringComparison.OrdinalIgnoreCase))
+        {
+            logger.LogWarning(
+                "Content filter provider is 'Placeholder'. It is not a real profanity filter; " +
+                "do not ship this configuration to production.");
+            return new PlaceholderContentFilter();
+        }
+
+        if (!string.Equals(filterOptions.Provider, "Profanity", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Unknown Chat:Filter:Provider '{filterOptions.Provider}'. Use 'Profanity' or 'Placeholder'.");
+        }
+
+        var filter = new ProfanityContentFilter(
+            ProfanityTermList.Default,
+            filterOptions.AdditionalTerms,
+            filterOptions.Whitelist);
+
+        logger.LogInformation(
+            "Content filter '{Name}' active with {TermCount} terms ({Additional} configured, {Whitelisted} whitelisted).",
+            filter.Name,
+            filter.TermCount,
+            filterOptions.AdditionalTerms?.Length ?? 0,
+            filterOptions.Whitelist?.Length ?? 0);
+
+        return filter;
+    });
     services.AddSingleton<ChatGroupRegistry>();
     services.AddSingleton<ChatRateLimiter>();
     services.AddSingleton<ChatWritePipeline>();

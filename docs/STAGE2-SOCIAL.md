@@ -219,7 +219,7 @@ namespace Backgammon.Rules.Social   // saf C#, Unity ile paylaşılabilir
 listesini ve aynı normalizasyonu kullanır; iki kopya olmaz. Bu, "kural kodu tek
 kopya" ilkesinin doğal uzantısıdır.
 
-### 5.2 Yer tutucu uygulama
+### 5.2 Yer tutucu uygulama (tarihsel)
 
 `PlaceholderContentFilter` — sınıf adında ve XML doc'unda **Placeholder**
 olarak işaretli (Aşama 1'deki `PlaceholderGameRules` ile aynı desen):
@@ -231,6 +231,30 @@ olarak işaretli (Aşama 1'deki `PlaceholderGameRules` ile aynı desen):
   aradaki noktalama temizliği.
 - Eşleşme: kelime sınırı + alt dize (kısa kelimeler için yalnızca tam kelime).
 - Varsayılan davranış: `Mask`.
+
+> **Durum:** Bu sınıf yalnızca testlerde ve davranış karşılaştırmasında
+> kullanılır. Üretimde `ProfanityContentFilter` çalışır (§5.2.1).
+
+### 5.2.1 Gerçek filtre — `ProfanityContentFilter` ✅ UYGULANDI
+
+`Chat:Filter:Provider` varsayılanı `Profanity`'dir (ADR-036). Tasarım:
+
+- **Normalizasyon önce** (`TextNormalizer`): küçük harf, Türkçe/Latin aksan
+  katlama, leetspeak, ayırıcı atma, ardışık harf tekilleştirme. Her katlanmış
+  karakter için orijinal aralık tutulur, böylece maskeleme orijinal metinde
+  doğru yerde olur.
+- **Üç eşleşme modu:** `Exact` (tam kelime), `Prefix` (kelime başı — Türkçe ek
+  alması), `Anywhere` (sınır yok — yalnızca uzun terimler). Çok kelimeli
+  terimler **zorunlu** olarak `Exact`.
+- **Şiddet politikası:** sıradan küfür → `Mask`; hakaret/tehdit → `Reject`
+  (susturma basamaklarına sayılır).
+- **Beyaz liste:** eşleşmeyi içeren tam kelime katlanmış biçimde korunur
+  (`sikke`, `piknik`, `gotik`, `amsterdam`).
+- **Operasyon:** `Chat:Filter:AdditionalTerms` / `Whitelist` ile kod
+  dağıtmadan terim eklenir (RUNBOOK §12.7).
+- Kabul: `ProfanityFilterTests` + `TextNormalizerTests` (kaçış varyantları,
+  indeks haritası, determinizm, iş parçacığı güvenliği, terim listesi
+  tutarlılığı).
 
 ### 5.3 Gerçek sağlayıcıya geçiş
 
@@ -1039,7 +1063,7 @@ Her adım kendi kabul kriteriyle biter; her adım sonunda **DUR** ve onay.
 
 ### 18.2 Sohbet çekirdeği — ✅ UYGULANDI
 - `IChatHub`, `ChatService`, `ChatWritePipeline` (kanal aktörü + 50 ms toplu yazma),
-  `ChatRateLimiter`, `ChatGroupRegistry`, `PlaceholderContentFilter`, susturma
+  `ChatRateLimiter`, `ChatGroupRegistry`, `ProfanityContentFilter`, susturma
   yükseltmesi.
 - Kabul: `ChatPipelineTests` (hız sınırı, idempotency, boşluksuz sıra, batch hata
   davranışı) + `Stage2IntegrationTests` (iki istemci maç içi ve odada mesajlaşır).

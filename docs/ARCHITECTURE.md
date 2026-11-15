@@ -617,7 +617,7 @@ Aşama 1 mimarisi aşağıdakileri **kırmadan** karşıladı; hepsi sunucu tara
 | Raporlama | `ReportEntity` + `Moderation:AutoHideReportThreshold` |
 | Seyirci modu | `ISpectatorHub` + `SpectatorBroadcastService` (gecikmeli, ayrı grup) |
 | Sıralama/lig | `SeasonEntity`, `PlayerSeasonStatEntity`, `LeaderboardSnapshotEntity` + `ILeaderboardHub` |
-| Küfür filtresi | `Backgammon.Rules.Social.IContentFilter` — **kural kütüphanesinde**, çünkü istemci de aynı sonucu üretmeli |
+| Küfür filtresi | `Backgammon.Rules.Social.ProfanityContentFilter` — **kural kütüphanesinde**, çünkü istemci de aynı sonucu üretmeli. Normalizasyon tabanlı (leetspeak/aksan/ayırıcı/tekrar katlama), üç eşleşme modu, maskele-vs-reddet şiddet politikası, beyaz liste (ADR-036) |
 
 **Aşama 1'e dokunulmayan noktalar:** maç aktörü, zar/hamle doğrulama, oturum kurtarma,
 `IBackgammonHub` sözleşmesi. Sohbet ve sosyal çağrılar ayrı hub'larda olduğu için
@@ -650,7 +650,7 @@ entegrasyonuyla birlikte ele alınacak. Bu, sunucu tarafını kilitlemez.
 | R17 | **Sohbet sıra numarası bellekte tutuluyor** (`ChatWritePipeline.NextSequence`); sunucu yeniden başlarsa `MAX(Sequence)`'dan tohumlanır | Aynı kanalda eşzamanlı iki süreç yazarsa çakışma | Tek süreç varsayımı belgeli; çok örnekli dağıtımda kanal başına dağıtık kilit veya DB sequence gerekir. Bugün tek örnek çalışıyor |
 | R18 | **`ChatGroupRegistry` ve `SpectatorGroupRegistry` süreç içi** | Ölçek-out'ta üyeler bölünür | Tek örnek mimarisi; ölçek-out gerekirse Redis backplane. `DECISIONS.md` ADR-027 |
 | R19 | **Seyirci gecikmesi `Task.Delay` ile bellekte** | Sunucu yeniden başlarsa bekleyen gecikmeli olaylar kaybolur | Kabul edildi: seyirci akışı en iyi çaba; yeniden bağlanan seyirci `JoinAsync` ile taze snapshot alır |
-| R20 | **`IContentFilter` yer tutucu** (8 kelimelik maske listesi) | Gerçek küfür/nefret söylemi filtresi yok | Arayüz `Backgammon.Rules` içinde; gerçek filtre adaptörle bağlanacak. Google Play yayını öncesi **zorunlu** |
+| R20 | ~~**`IContentFilter` yer tutucu**~~ → **kapatıldı** | `ProfanityContentFilter` üretimde (ADR-036); `Placeholder` yalnızca testlerde | Normalizasyon tabanlı eşleştirme + beyaz liste + `Chat:Filter:AdditionalTerms` (RUNBOOK §12.7). Terim listesi her mağaza başvurusu öncesi gözden geçirilmeli |
 | R21 | **`Backgammon.Client` Aşama 2 hub'larını sarmalamıyor** | Unity tarafı hazır değil | Sözleşmeler sabit; istemci sarmalayıcıları Unity entegrasyon adımında eklenecek. Sunucu tarafı bloke değil |
 
 ## 17. Kaynaklar

@@ -4,9 +4,10 @@ Online tavla oyunu için **otoriter (server-authoritative)** sunucu altyapısı.
 ASP.NET Core + MagicOnion (gRPC/HTTP2 + MessagePack). İstemci Unity/C# (Android,
 Google Play hedefli).
 
-> **Durum: Aşama 1 ve Aşama 2 (sunucu tarafı) tamamlandı.** 144 test yeşil,
+> **Durum: Aşama 1 ve Aşama 2 (sunucu tarafı) tamamlandı.** 211 test yeşil,
 > derleme 0 uyarı. Aşama 2 sosyal özellikleri (sohbet, arkadaş/engel/şikâyet,
-> seyirci, sıralama) sunucuda çalışıyor; Unity istemcisi henüz yok.
+> seyirci, sıralama) sunucuda çalışıyor; gerçek küfür filtresi etkin. Unity
+> istemcisi henüz yok.
 
 ---
 
@@ -348,7 +349,7 @@ Ayrıntı: [`docs/RUNBOOK.md`](docs/RUNBOOK.md) §6, karar: `DECISIONS.md` ADR-0
 | Tür | Kapsam | Nerede |
 | --- | --- | --- |
 | Birim | Kural sözleşmesi, maç durum makinesi, idempotent hamle, eski sürüm, geçersiz hamle, kimlik/hız sınırı | `tests\Backgammon.Tests` |
-| Birim (Aşama 2) | Kanal kimliği dilbilgisi, içerik filtresi, lig kademesi, sohbet hız sınırı, batch/sıra, arkadaş/engel/şikâyet servisleri, seyirci gecikmesi, şema sürüklenmesi | `tests\Backgammon.Tests` |
+| Birim (Aşama 2) | Kanal kimliği dilbilgisi, içerik filtresi (normalizasyon, kaçış varyantları, beyaz liste, şiddet politikası), lig kademesi, sohbet hız sınırı, batch/sıra, arkadaş/engel/şikâyet servisleri, seyirci gecikmesi, şema sürüklenmesi | `tests\Backgammon.Tests` |
 | Entegrasyon | Gerçek sunucu sürecine karşı: iki istemci eşleşme + maç, kopma/geri dönme, hükmen, bot, yavaş bot, yeniden başlatma | `tests\Backgammon.Tests` |
 | Entegrasyon (Aşama 2) | Gerçek sunucuya karşı: sohbet (maç/oda/DM), arkadaşlık, engel, şikâyet, seyirci katılımı, sıralama | `tests\Backgammon.Tests` |
 | Konsol | Tüm senaryolar `PASS`/`FAIL` (kabul kanıtı) | `src\Backgammon.TestClient` |
@@ -359,7 +360,7 @@ dotnet test
 dotnet run --project src\Backgammon.TestClient -- --scenario all
 ```
 
-`dotnet test` **144 test** çalıştırır (131 birim + 13 entegrasyon). Entegrasyon
+`dotnet test` **211 test** çalıştırır (198 birim + 13 entegrasyon). Entegrasyon
 testleri gerçek `Backgammon.Server` sürecini başlatır, bu yüzden toplam süre
 ~35 s'dir. Konsol istemci senaryoları ayrıca korunur; `--scenario all` 10 senaryoyu
 sırayla çalıştırır (~3,5 dk).

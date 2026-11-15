@@ -239,9 +239,24 @@ namespace Backgammon.Server.Configuration
 
     public sealed class ChatFilterOptions
     {
-        /// <summary>Filter implementation to use. Only <c>Placeholder</c> ships today.</summary>
+        /// <summary>
+        /// Filter implementation to use. <c>Profanity</c> (default) is the real filter;
+        /// <c>Placeholder</c> is kept for tests and for comparing behaviour.
+        /// </summary>
         [Required]
-        public string Provider { get; set; } = "Placeholder";
+        public string Provider { get; set; } = "Profanity";
+
+        /// <summary>
+        /// Extra terms appended to the built-in list, matched as word prefixes and masked.
+        /// Use this to react to abuse without shipping a new build.
+        /// </summary>
+        public string[] AdditionalTerms { get; set; } = Array.Empty<string>();
+
+        /// <summary>
+        /// Words that must never be masked even when they contain a term (place names,
+        /// legitimate words that collide with a short term).
+        /// </summary>
+        public string[] Whitelist { get; set; } = Array.Empty<string>();
     }
 
     public sealed class ChatRoomOptions

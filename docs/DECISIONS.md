@@ -1056,3 +1056,67 @@ Kural: yeni bir zaman kolonu eklerken **asla** `string`/`DateTime` kullanma,
 `DateTimeOffset` kullan ve convention'a bırak.
 
 ---
+
+## ADR-036 — Küfür filtresi: normalizasyon önce, sonra eşleştirme
+
+**Bağlam.** Aşama 2'de `IContentFilter` arayüzü ve yalnızca sabit bir kelime
+listesine bakan `PlaceholderContentFilter` vardı. Google Play kullanıcı
+içeriği politikası gerçek bir filtre ister. Klasik "kelime listesi + `Contains`"
+yaklaşımı sohbet ortamında işe yaramaz: kullanıcılar `o.r.o.s.p.u`, `0r0spu`,
+`orooospu`, `OROSPU`, `$1kt1r` gibi yazımlarla listeden kaçar. Her kaçış
+varyantı için kural yazmak sürdürülemez.
+
+**Karar.** Filtre iki aşamalıdır ve `Backgammon.Rules` içinde saf C# olarak
+durur (ADR-028):
+
+1. **Normalizasyon** (`TextNormalizer`): küçük harfe indir, Türkçe/Latin
+   aksanları katla (`ı→i`, `ş→s`, `ğ→g`, `ü→u`, `ö→o`, `ç→c`, `İ→i`, …),
+   leetspeak eşle (`0→o`, `1→i`, `3→e`, `4→a`, `5→s`, `@→a`, `$→s`, `!→i`,
+   `|→i`, `+→t`, `€→e`, `£→l`, `¥→y`, `6→g`, `7→t`, `8→b`, `9→g`), harf/rakam
+   dışındaki **her** karakteri at, ardışık aynı harfleri tekilleştir.
+2. **Eşleştirme** (`ProfanityContentFilter`): katlanmış metinde terim ara;
+   eşleşme varsa **orijinal** metinde maskele.
+
+Normalizasyon sırasında her katlanmış karakter için orijinal aralık
+(`OriginalStart[]`/`OriginalEnd[]`) tutulur. Tekilleştirme aralığı
+**genişletir**, böylece `orooospu` maskelenirken üç `o` da kapanır. Bu tek
+mekanizma tüm yaygın kaçışları kural yazmadan etkisiz kılar.
+
+**Eşleşme modları.** `Exact` (tam kelime), `Prefix` (kelime başı, devamı
+serbest), `Anywhere` (sınır yok). Gerekçe:
+
+- `Prefix` Türkçe ek almasını çözer: `orospu` → `orospuluk`.
+- `Exact` kısa/belirsiz terimler için zorunludur: `sik` terimi `sikke`yi
+  yakalamamalı.
+- `Anywhere` yalnızca uzun ve belirsiz olmayan terimlerde kullanılır
+  (`buorospu` gibi boşluksuz yazımı da yakalar).
+- **Çok kelimeli terimler `Exact` olmak zorundadır.** `Anywhere` sınır
+  kontrolünü tamamen atladığı için `kendini as` terimi `kendini asla
+  affetme` içinde yanlış eşleşir.
+
+**Şiddet politikası.** Sıradan küfür → `Mask` (mesaj gider, kelime `*` olur).
+Hakaret ve tehdit → `Reject` (mesaj reddedilir, `ChatContentRejected` döner ve
+susturma basamaklarına sayılır). Gerekçe: maskelemede yanlış pozitif zararsızdır
+(kullanıcı yıldız görür), reddetmede ise mesaj kaybı vardır — bu yüzden yalnızca
+açıkça kabul edilemez içerik reddedilir.
+
+**Beyaz liste.** Eşleşmeyi içeren **tam kelime** katlanmış biçimde
+karşılaştırılır; eşleşirse maskeleme atlanır. `sikke`, `piknik`, `gotik`,
+`amsterdam` gibi gerçek kelimeler bu sayede korunur. Operasyon ek terimleri
+`Chat:Filter:AdditionalTerms` / `Whitelist` ile kod dağıtmadan ekleyebilir
+(RUNBOOK §12.7).
+
+**Sınırlar.**
+- Terimler en uzundan kısaya sıralanır; uzun terim örtüşmeyi kazanır ve maske
+  tamamını kapatır.
+- Mesaj başına en fazla 64 eşleşme (`MaxMatches`) — kötü niyetli uzun girdide
+  iş yükü sınırlanır.
+- Tek karakterli ek terimler reddedilir (anlamsız ve yanlış pozitif üretir).
+- Liste **başlangıç noktasıdır**; her mağaza başvurusu öncesi gözden geçirilir.
+
+**Sonuç.** Filtre durumsuz, iş parçacığı güvenli ve deterministiktir; aynı
+derlenmiş `Backgammon.Rules` Unity'de çalıştığı için istemci iyimser yerel
+maskeleme yaparken sunucuyla **birebir** aynı sonucu üretir. `Placeholder`
+sağlayıcısı testler için korunur ama üretimde açılışta uyarı loglar.
+
+---

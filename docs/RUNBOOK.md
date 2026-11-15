@@ -1421,3 +1421,108 @@ Migration'ların otomatik geri alması **yoktur**. Geri dönüş yolu:
 4. Servisi başlat.
 
 Bu yüzden her migration öncesi yedek zorunludur.
+
+### 12.7 Sohbet içerik filtresi (`Chat:Filter`)
+
+Serbest metin sohbet, `Backgammon.Rules` içindeki `IContentFilter` üzerinden
+süzülür. Üretimde `ProfanityContentFilter` kullanılır (ADR-036).
+
+#### 12.7.1 Sağlayıcı seçimi
+
+`appsettings.json` → `Chat:Filter:Provider`:
+
+| Değer | Davranış |
+| --- | --- |
+| `Profanity` | **Varsayılan ve üretim değeri.** Gerçek filtre. |
+| `Placeholder` | Yalnızca test/geliştirme. Açılışta `Warning` loglanır. |
+| başka | Açılışta `InvalidOperationException` — servis başlamaz. |
+
+`Placeholder` üretimde **kullanılmamalıdır**; Google Play kullanıcı içeriği
+politikası gerçek filtre ister.
+
+#### 12.7.2 Terim listesi
+
+Yerleşik liste `src\Backgammon.Rules\Social\ProfanityTermList.cs` içindedir ve
+`Backgammon.Rules`'un parçasıdır — yani Unity istemcisi de aynı listeyi
+kullanır. Liste iki kategoriye ayrılır:
+
+- **Mask** (sıradan küfür): mesaj gider, kelime `*` ile maskelenir. Yanlış
+  pozitif zararsızdır.
+- **Reject** (hakaret/tehdit): mesaj reddedilir (`ErrorCode.ChatContentRejected`
+  = 6001) ve `ChatService.RecordViolationAsync` üzerinden susturma
+  basamaklarına sayılır.
+
+Eşleşme modları: `Exact` (tam kelime), `Prefix` (kelime başı — Türkçe
+ek alması için), `Anywhere` (sınır yok — yalnızca uzun ve belirsiz olmayan
+terimler için).
+
+#### 12.7.3 Yeni terim ekleme (kod değiştirmeden)
+
+Kod dağıtmadan terim eklemek için `appsettings.Production.json` (veya ortam
+değişkeni) kullan:
+
+```jsonc
+{
+  "Chat": {
+    "Filter": {
+      "Provider": "Profanity",
+      "AdditionalTerms": [ "yeni_kufur", "baska_kufur" ],
+      "Whitelist": [ "sikke", "piknik" ]
+    }
+  }
+}
+```
+
+Ortam değişkeniyle (Windows Service için tercih edilen yol):
+
+```powershell
+# Dizin (:) ayırıcısı çift alt çizgi olur
+[Environment]::SetEnvironmentVariable(
+  'Chat__Filter__AdditionalTerms__0', 'yeni_kufur', 'Machine')
+[Environment]::SetEnvironmentVariable(
+  'Chat__Filter__Whitelist__0', 'sikke', 'Machine')
+Restart-Service BackgammonServer
+```
+
+Kurallar:
+
+- `AdditionalTerms` her zaman `Prefix` + `Mask` olarak yorumlanır. Tek
+  karakterli veya yalnızca noktalama içeren girdiler sessizce atlanır
+  (normalizasyon sonrası uzunluk < 2).
+- `Whitelist` girdileri **katlanmış** (folded) biçimde karşılaştırılır, yani
+  `SIKKE` ile `sikke` aynıdır. Beyaz liste, eşleşmeyi içeren **tam kelimeyi**
+  korur.
+- Değişiklikten sonra servisi yeniden başlatmak gerekir; liste açılışta
+  derlenir.
+
+#### 12.7.4 Doğrulama
+
+Açılışta loglanan satırı kontrol et:
+
+```
+Content filter 'profanity-mask' active with 77 terms (0 configured, 10 whitelisted).
+```
+
+Terim sayısı beklediğinden farklıysa `AdditionalTerms`/`Whitelist`
+bağlaması çalışmıyor demektir (ortam değişkeni adını kontrol et).
+
+Davranışı canlıya çıkmadan doğrulamak için:
+
+```powershell
+Set-Location 'F:\Projects\VijualStudioski\BackgammonServer'
+dotnet test tests\Backgammon.Tests\Backgammon.Tests.csproj `
+  --filter "FullyQualifiedName~ProfanityContentFilterTests"
+```
+
+#### 12.7.5 Bilinen sınırlar
+
+- Liste **başlangıç noktasıdır**, tam değildir. Her mağaza başvurusu öncesi
+  gözden geçir.
+- Normalizasyon agresiftir: tekrar eden harfler tekilleştirilir, ayırıcılar
+  atılır, leetspeak katlanır. Bu yüzden `sikke` gibi kelimeler beyaz listeye
+  alınmazsa yanlış maskelenebilir. Yeni bir yanlış pozitif görürsen çözüm
+  kodu değiştirmek değil, `Whitelist`'e eklemektir.
+- Mesaj başına en fazla 64 eşleşme taranır (`MaxMatches`); bu, kötü niyetli
+  çok uzun girdilerde iş yükünü sınırlar.
+- Filtre yalnızca **sohbet metnini** süzer. Görünen ad doğrulaması ayrıdır
+  (`Auth:DisplayName` kuralları).
