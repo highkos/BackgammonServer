@@ -45,6 +45,7 @@ var app = builder.Build();
 
 ConfigurePipeline(app);
 InitializeDatabase(app);
+ValidateContentFilter(app);
 
 app.Lifetime.ApplicationStopping.Register(() =>
 {
@@ -362,6 +363,13 @@ static async Task WriteHealthAsync(HttpContext context)
     context.Response.StatusCode = StatusCodes.Status200OK;
     context.Response.ContentType = "application/json";
     await context.Response.WriteAsync(JsonSerializer.Serialize(payload)).ConfigureAwait(false);
+}
+
+static void ValidateContentFilter(WebApplication app)
+{
+    // Resolve eagerly so a misconfigured Chat:Filter:Provider fails at startup instead of on
+    // the first chat message, and so the active term count is always in the log.
+    _ = app.Services.GetRequiredService<IContentFilter>();
 }
 
 static void InitializeDatabase(WebApplication app)
