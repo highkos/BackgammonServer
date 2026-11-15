@@ -643,8 +643,9 @@ zaten otomatik yapıyor).
 
 ---
 
-
----
+> **DURUM: ADR-025 ile GEÇERSİZ KILINDI (2026-11-15).** Kullanıcı, disk
+> kullanımı makul kaldığı sürece otomatik yedeklemeyi onayladı. Aşağıdaki
+> metin tarihsel kayıt olarak korunur.
 
 ## ADR-021 — Otomatik yedekleme yapılmayacak (kullanıcı talimatı)
 
@@ -759,5 +760,54 @@ kütüphanesi ileride gerekirse aynı kod taşınarak yapılabilir.
 
 **Sonuç.** `dotnet test` 73 test çalıştırır (66 birim + 7 entegrasyon), hepsi
 yeşil. Konsol istemci 10 senaryosu ayrıca korunur (kabul kanıtı olarak).
+
+---
+## ADR-025 — Günlük otomatik yedekleme (ADR-021'i geçersiz kılar)
+
+**Bağlam.** ADR-021 otomatik yedeği kullanıcı talimatıyla kapatmıştı. Kullanıcı
+2026-11-15'te "yedekleme sunucuda fazla yer tutmayacaksa otomatik yedeklemeyi
+aktif et" dedi. Ölçüm yapıldı: tek sürücü C:, **37,5 GB boş**; yedeklenecek
+gerçek veri SQL kullanıcı DB'leri 736 MB, MailEnable posta kutuları 92 MB,
+IIS içeriği 128 MB.
+
+**Karar.** `BG-Backup-All` zamanlanmış görevi her gün **03:45**'te çalışır
+(`SYSTEM`, en yüksek yetki). Tek set **161 MB**, süre **25–90 s**.
+Saklama **kademeli**: son 7 günlük + son 4 haftalık (Pazar günleri `Weekly`
+altına kopyalanır) ≈ **1,8 GB**, yani boş alanın **%5'i**.
+
+Kapsam: SQL Server (native sıkıştırmalı `.bak` + `CHECKSUM`), MailEnable
+(postoffices + config), IIS (`applicationHost.config` + 5 site içeriği), DNS
+zone'ları, Backgammon SQLite DB (`VACUUM INTO`, WAL güvenli).
+
+**Gerekçe.**
+- **Tek yedek tutulmaz.** Kullanıcı "önceki yedekleri silsin" dedi; ancak tek
+  kopya, bozulma/fidye senaryosunda işe yaramaz. 7+4 kademesi 1,8 GB'da
+  kalıyor, bu yüzden güvenlik tercih edildi. Kullanıcı isterse `-DailyKeep 1`
+  ile tek sete düşürülebilir.
+- **`VACUUM INTO` zorunlu.** SQLite WAL modunda düz dosya kopyası tutarsızdır
+  (bkz. ADR-023, RUNBOOK §6.0).
+- **Manifest + SHA256.** Her set `manifest.json` içinde dosya başına hash
+  taşır; `Restore-All.ps1 -Verify` geri yüklemeden önce doğrular. Sessizce
+  bozuk bir yedeğe güvenmek en tehlikeli senaryodur.
+- **Bileşen hatası tüm yedeği düşürmez.** Hata günlüğe ve manifest'e yazılır,
+  çıkış kodu 1 olur; görev "başarısız" görünür ama diğer bileşenler yedeklenir.
+- **Alan koruması.** Boş alan 5 GB'ın altına düşerse en eski günlük set
+  silinir ve `ERROR` yazılır.
+
+**Doğrulama (2026-11-15, gerçek sunucu).**
+- Görev elle tetiklendi: `LastTaskResult=0`, 25 s, 161,1 MB, 14 artefakt.
+- `Restore-All.ps1 -Verify`: 14/14 `OK`.
+- `RESTORE VERIFYONLY ... WITH CHECKSUM`: 3/3 `VERIFY OK`.
+- Boş alan: 37,5 → 37,18 GB.
+
+**Sonuç / kalan risk.**
+- **R14 kısmen kapandı.** Artık günlük yedek var, ancak yedekler **aynı fiziksel
+  diskte** (`C:\Backups`). Disk arızası veya fidye yazılımı hem canlı veriyi hem
+  yedeği siler. **Açık risk:** yedeklerin saha dışına (başka sunucuya/nesne
+  depolamaya) kopyalanması. Kullanıcı onaylarsa `Weekly` setini SFTP/rsync ile
+  dışarıya taşıyan bir adım eklenebilir.
+- Yedekler **şifrelenmemiştir**; `C:\Backups` ACL'i yöneticiyle sınırlıdır.
+  Posta kutuları kişisel veri içerdiği için dışarıya kopyalama yapılırsa
+  şifreleme (7-Zip AES-256 veya DPAPI) eklenmelidir.
 
 ---

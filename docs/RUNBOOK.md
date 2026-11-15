@@ -831,61 +831,137 @@ Bunun iki sonucu vardır:
   aşağıdaki `VACUUM INTO` yöntemini (veya servisi durdurup üç dosyayı birlikte
   kopyalamayı) kullanın.
 
-### 6.1 Yedekleme betiği
+### 6.1 Otomatik yedekleme (kurulu)
 
-`scripts\backup.ps1`:
+Bu makinede **günlük otomatik yedekleme çalışıyor**. Zamanlanmış görev:
+`BG-Backup-All`, her gün **03:45** (Türkiye saati), `SYSTEM` olarak, en yüksek
+yetkiyle. DNS zone yedeği (03:30) ile çakışmaz.
 
-```powershell
-param(
-	[string]$DbPath = 'C:\Services\BackgammonServer\Data\backgammon.db',
-	[string]$BackupDir = 'D:\Backups\Backgammon',
-	[int]$KeepDays = 14
-)
-$ErrorActionPreference = 'Stop'
-New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
-$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$target = Join-Path $BackupDir "backgammon-$stamp.db"
+| Bileşen | Yöntem | Tipik boyut |
+| --- | --- | --- |
+| SQL Server kullanıcı DB'leri | `BACKUP DATABASE ... WITH COMPRESSION, CHECKSUM` | 8,9 MB |
+| MailEnable posta kutuları | `robocopy` + ZIP | 65,7 MB |
+| MailEnable yapılandırması | ZIP | 0,02 MB |
+| IIS `applicationHost.config` | doğrudan kopya | 0,07 MB |
+| IIS site içerikleri (5 site) | ZIP (site başına) | 86,5 MB |
+| DNS zone'ları | `dnscmd /zoneexport` | < 0,01 MB |
+| Backgammon SQLite DB | `sqlite3 VACUUM INTO` (WAL güvenli) | değişken |
+| **Toplam** | | **~161 MB / gün** |
 
-# SQLite WAL ile tutarlı çevrimdışı kopya
-$sqlite = 'C:\Tools\sqlite3.exe'
-& $sqlite $DbPath "VACUUM INTO '$target';"
-if ($LASTEXITCODE -ne 0) { throw "Yedekleme başarısız: $LASTEXITCODE" }
+Süre: **25–90 saniye**. Disk: 37,5 GB boş alanın ~%0,4'ü günlük.
 
-Get-ChildItem $BackupDir -Filter 'backgammon-*.db' |
-	Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-$KeepDays) } |
-	Remove-Item -Force
+**Saklama (kademeli):** son **7 günlük** set + son **4 haftalık** set (Pazar
+günleri ayrıca `Weekly` altına kopyalanır). Toplam ayak izi ≈ **1,8 GB**.
+Tek bir yedeğin tutulmaması bilinçlidir: bugünkü veritabanı bozulursa dünkü
+yedeğe dönmek gerekir.
 
-Write-Host "Yedek alındı: $target"
+**Bütünlük:** her set `manifest.json` içinde dosya başına SHA256 taşır.
+`Restore-All.ps1 -Verify` bunları yeniden hesaplar.
+
+**Alan koruması:** yedek öncesi ve sonrası boş alan ölçülür; 5 GB'ın altına
+düşerse en eski günlük set hemen silinir ve günlüğe `ERROR` yazılır.
+
+**Günlükler:** `C:\Backups\logs\backup-<stamp>.log`, 60 gün saklanır.
+
+Klasör düzeni:
+
+```text
+C:\Backups\
+├── Daily\20261115-102008\
+│   ├── manifest.json
+│   ├── sql\{deneme,KorsanFlixDB,SmartMoneyDB}.bak
+│   ├── mail\{postoffices,config}.zip
+│   ├── iis\{applicationHost.config,sites.json,site-01..05.zip}
+│   ├── dns\{koseli.com.tr,177.227.192.in-addr.arpa}.dns
+│   └── game\backgammon.db          (oyun sunucusu kurulduktan sonra)
+├── Weekly\20261115-102008\         (Pazar günleri)
+└── logs\backup-*.log
 ```
 
-Zamanlanmış görev (**yönetici**):
+### 6.2 Kurulum / yeniden kurulum
+
+Betikler `scripts\backup\` altında, sunucuda `C:\Services\Backup\` içine
+kopyalanır. `sqlite3.exe` → `C:\Tools\sqlite3.exe` (sqlite.org, `sqlite-tools-win-x64`).
 
 ```powershell
-$action  = New-ScheduledTaskAction -Execute 'powershell.exe' `
-	-Argument '-NoProfile -ExecutionPolicy Bypass -File C:\Services\BackgammonServer\scripts\backup.ps1'
-$trigger = New-ScheduledTaskTrigger -Daily -At 03:30
-Register-ScheduledTask -TaskName 'BackgammonBackup' -Action $action -Trigger $trigger `
-	-RunLevel Highest -User 'SYSTEM'
+# Yönetici PowerShell, sunucuda
+Copy-Item .\scripts\backup\*.ps1 C:\Services\Backup\ -Force
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Install-BackupTask.ps1
 ```
 
-### 6.2 Geri yükleme
+Görevi kaldırma:
 
 ```powershell
-Stop-Service -Name 'BackgammonServer'
-Copy-Item 'D:\Backups\Backgammon\backgammon-20261120-033000.db' `
-	'C:\Services\BackgammonServer\Data\backgammon.db' -Force
-Remove-Item 'C:\Services\BackgammonServer\Data\backgammon.db-wal','C:\Services\BackgammonServer\Data\backgammon.db-shm' -ErrorAction SilentlyContinue
-Start-Service -Name 'BackgammonServer'
+Unregister-ScheduledTask -TaskName 'BG-Backup-All' -Confirm:$false
 ```
 
-### 6.3 Yedek doğrulama
+### 6.3 Elle yedek alma
 
 ```powershell
-& 'C:\Tools\sqlite3.exe' 'D:\Backups\Backgammon\backgammon-<stamp>.db' 'PRAGMA integrity_check;'
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Backup-All.ps1
+```
+
+Parametreler: `-DailyKeep`, `-WeeklyKeep`, `-MinFreeGb`, `-SkipSql`, `-SkipMail`,
+`-SkipIis`, `-SkipDns`. Çıkış kodu `0` = başarılı, `1` = en az bir bileşen
+başarısız (günlüğe ve `manifest.json`'a yazılır).
+
+### 6.4 Yedek doğrulama
+
+```powershell
+$set = (Get-ChildItem C:\Backups\Daily -Directory | Sort-Object Name -Descending | Select-Object -First 1).FullName
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Restore-All.ps1 -Set $set -Verify
+```
+
+Beklenen: her artefakt için `OK`, sonda `All artefacts verified.`
+
+SQL yedeklerinin gerçekten geri yüklenebilir olduğunu ayrıca doğrulamak için:
+
+```powershell
+$c = New-Object System.Data.SqlClient.SqlConnection("Server=.;Integrated Security=SSPI;TrustServerCertificate=True")
+$c.Open()
+Get-ChildItem "$set\sql" -Filter *.bak | ForEach-Object {
+	$cmd = $c.CreateCommand(); $cmd.CommandTimeout = 600
+	$cmd.CommandText = "RESTORE VERIFYONLY FROM DISK = N'$($_.FullName)' WITH CHECKSUM"
+	$cmd.ExecuteNonQuery() | Out-Null; "VERIFY OK $($_.Name)"
+}
+$c.Close()
+```
+
+### 6.5 Geri yükleme
+
+`Restore-All.ps1` önce manifest'i doğrular, sonra seçilen bileşenleri geri
+yükler. Servis çalışırken geri yüklemeyi **reddeder**.
+
+```powershell
+$set = 'C:\Backups\Daily\20261115-102008'
+
+# Oyun veritabanı
+Stop-Service BackgammonServer
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Restore-All.ps1 -Set $set -RestoreGame
+Start-Service BackgammonServer
+
+# SQL veritabanları
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Restore-All.ps1 -Set $set -RestoreSql
+
+# IIS (W3SVC durdurulmalı)
+Stop-Service W3SVC
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Restore-All.ps1 -Set $set -RestoreIis
+Start-Service W3SVC
+
+# MailEnable (ME* servisleri durdurulmalı)
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Restore-All.ps1 -Set $set -RestoreMail
+```
+
+`-Force` onay sorularını atlar (otomasyon için).
+
+### 6.6 Oyun veritabanı tek başına
+
+```powershell
+& 'C:\Tools\sqlite3.exe' 'C:\Services\BackgammonServer\Data\backgammon.db' "VACUUM INTO 'C:\Backups\manual\backgammon.db';"
+& 'C:\Tools\sqlite3.exe' 'C:\Backups\manual\backgammon.db' 'PRAGMA integrity_check;'
 ```
 
 Beklenen: `ok`.
-
 ---
 
 ## 7. Sağlık kontrolü ve izleme
@@ -1019,36 +1095,25 @@ kısa tutulabilir; yine de öncesinde yedek alınır.
 
 ### 11.1 Pencere öncesi (Cuma veya Cumartesi)
 
+Günlük otomatik yedek zaten çalışıyor (`BG-Backup-All`, 03:45). Pencereden
+önce **taze** bir set almak için görevi elle tetikleyin ve sonucu doğrulayın:
+
 ```powershell
-# 1) DNS zone yedeği (görev zaten günlük çalışıyor, elle de tetiklenebilir)
-Start-ScheduledTask -TaskName 'BG-DNS-ZoneBackup'
-Get-ScheduledTaskInfo -TaskName 'BG-DNS-ZoneBackup' | Select-Object LastRunTime,LastTaskResult
+Start-ScheduledTask -TaskName 'BG-Backup-All'
+do { Start-Sleep 5; $i = Get-ScheduledTaskInfo -TaskName 'BG-Backup-All' }
+while ($i.LastTaskResult -eq 267009)          # 267009 = hâlâ çalışıyor
+"result=$($i.LastTaskResult) (0 olmalı)"
 
-# 2) SQL yedeği (tüm kullanıcı veritabanları)
-$stamp = Get-Date -Format 'yyyyMMdd-HHmm'
-$dir   = "C:\Backups\SQL\$stamp"
-New-Item -ItemType Directory -Path $dir -Force | Out-Null
-Invoke-Sqlcmd -ServerInstance '.' -Query @"
-DECLARE @n sysname, @s nvarchar(max);
-DECLARE c CURSOR FOR
-  SELECT name FROM sys.databases
-  WHERE database_id > 4 AND state_desc = 'ONLINE';
-OPEN c; FETCH NEXT FROM c INTO @n;
-WHILE @@FETCH_STATUS = 0 BEGIN
-  SET @s = N'BACKUP DATABASE [' + @n + N'] TO DISK = N''$dir\' + @n + N'.bak'' WITH INIT, COMPRESSION';
-  EXEC sp_executesql @s;
-  FETCH NEXT FROM c INTO @n;
-END
-CLOSE c; DEALLOCATE c;
-"@
-Get-ChildItem $dir | Select-Object Name,Length
+$set = (Get-ChildItem C:\Backups\Daily -Directory | Sort-Object Name -Descending |
+	Select-Object -First 1).FullName
+powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Restore-All.ps1 -Set $set -Verify
+```
 
-# 3) IIS yapılandırma yedeği
-& "$env:windir\system32\inetsrv\appcmd.exe" add backup "pre-maint-$stamp"
+Ek olarak IIS'in kendi geri alma noktasını da alın (yapılandırma değişikliği
+yapacaksanız):
 
-# 4) MailEnable yapılandırma yedeği
-Compress-Archive -Path 'C:\Program Files (x86)\Mail Enable\Config' `
-                 -DestinationPath "C:\Backups\MailEnable\config-$stamp.zip" -Force
+```powershell
+& "$env:windir\system32\inetsrv\appcmd.exe" add backup "pre-maint-$(Get-Date -Format yyyyMMdd-HHmm)"
 ```
 
 ### 11.2 Pencere içinde

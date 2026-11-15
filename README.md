@@ -55,6 +55,7 @@ BackgammonServer/
 │   ├── UNITY_INTEGRATION.md
 │   └── PRIVACY.md
 ├── scripts/                        # servis kurulum, yedekleme
+│   └── backup/                     # Backup-All / Install-BackupTask / Restore-All
 ├── src/
 │   ├── Backgammon.Contracts/       # netstandard2.1 — hub arayüzleri, DTO'lar
 │   ├── Backgammon.Rules/           # netstandard2.1 — IGameRules, IBotBrain
@@ -298,6 +299,26 @@ seçilir. Yer tutucudan gerçeğe geçiş **tek satırlık DI kaydı** ile olur.
 | [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | TLS/HTTP2 doğrulaması, servis, yedek, sorun giderme, Plan B |
 | [`docs/UNITY_INTEGRATION.md`](docs/UNITY_INTEGRATION.md) | Unity kurulumu, IL2CPP/AOT, Android kontrol listesi |
 | [`docs/PRIVACY.md`](docs/PRIVACY.md) | KVKK veri envanteri ve saklama süreleri |
+
+---
+
+## Yedekleme (canlı sunucu)
+
+Canlı sunucuda günlük otomatik yedek **kuruludur**: `BG-Backup-All` her gün
+**03:45**'te SQL Server, MailEnable, IIS, DNS ve oyun veritabanını yedekler.
+Tek set ≈ 161 MB; son 7 günlük + 4 haftalık set tutulur (≈ 1,8 GB).
+
+```powershell
+# elle çalıştır
+Start-ScheduledTask -TaskName 'BG-Backup-All'
+
+# sonucu doğrula
+$set = (Get-ChildItem C:\Backups\Daily -Directory | Sort-Object Name -Descending |
+    Select-Object -First 1).FullName
+C:\Services\Backup\Restore-All.ps1 -Set $set -Verify
+```
+
+Ayrıntı: [`docs/RUNBOOK.md`](docs/RUNBOOK.md) §6, karar: `DECISIONS.md` ADR-025.
 
 ---
 
