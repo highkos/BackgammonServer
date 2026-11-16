@@ -63,10 +63,16 @@ namespace Backgammon.Server.Matches
             _log = log ?? throw new ArgumentNullException(nameof(log));
         }
 
-        public int ActiveMatchCount => _sessions.Count;
+        public int ActiveMatchCount => _sessions.Values.Count(IsLive);
 
         /// <summary>Snapshot of the live sessions, for read-only consumers such as the spectator list.</summary>
-        public IReadOnlyCollection<MatchSession> ActiveSessions => _sessions.Values.ToList();
+        public IReadOnlyCollection<MatchSession> ActiveSessions => _sessions.Values.Where(IsLive).ToList();
+
+        private static bool IsLive(MatchSession session)
+        {
+            var phase = session.Phase;
+            return phase != MatchPhase.Finished && phase != MatchPhase.Aborted;
+        }
 
         /// <summary>Creates a fresh match, starts it and rolls the opening dice.</summary>
         public async Task<MatchSession> CreateMatchAsync(PlayerDto white, PlayerDto black, CancellationToken cancellationToken)
@@ -295,6 +301,34 @@ namespace Backgammon.Server.Matches
             _sessions[session.MatchId] = session;
             _playerToMatch[session.White.PlayerId] = session.MatchId;
             _playerToMatch[session.Black.PlayerId] = session.MatchId;
+
+            // A finished match must not stay in the registry: it would leak memory and
+            // inflate the active-match health metric. Eviction runs off the actor loop
+            // because DisposeAsync awaits that loop.
+            _ = EvictWhenFinishedAsync(session);
+        }
+
+        private async Task EvictWhenFinishedAsync(MatchSession session)
+        {
+            try
+            {
+                await session.Finished.ConfigureAwait(false);
+
+                // Keep the finished session around briefly so a client that was disconnected
+                // when the match ended can still rejoin and read the final state.
+                if (_options.FinishedRetentionSeconds > 0)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(_options.FinishedRetentionSeconds))
+                        .ConfigureAwait(false);
+                }
+
+                await RemoveAsync(session.MatchId).ConfigureAwait(false);
+                _log.LogInformation("Evicted finished match {MatchId}.", session.MatchId);
+            }
+            catch (Exception ex)
+            {
+                _log.LogWarning(ex, "Failed to evict finished match {MatchId}.", session.MatchId);
+            }
         }
     }
 }

@@ -260,6 +260,21 @@ namespace Backgammon.Tests.Support
             session.Start();
             return session;
         }
+
+        /// <summary>Builds a registry wired to the same doubles, for eviction tests.</summary>
+        public MatchSessionRegistry BuildRegistry()
+        {
+            return new MatchSessionRegistry(
+                _rules,
+                _bot,
+                _notifier,
+                _database.Repository,
+                _clock,
+                _dice,
+                Microsoft.Extensions.Options.Options.Create(_options),
+                NullLoggerFactory.Instance,
+                NullLogger<MatchSessionRegistry>.Instance);
+        }
     }
 
     /// <summary>A bot brain that never answers, used to prove the channel is not blocked.</summary>

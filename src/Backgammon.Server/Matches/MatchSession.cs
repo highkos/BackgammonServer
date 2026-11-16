@@ -46,6 +46,8 @@ namespace Backgammon.Server.Matches
         private readonly Channel<MatchMessage> _channel;
         private readonly CancellationTokenSource _shutdown = new CancellationTokenSource();
         private readonly object _lifecycleGate = new object();
+        private readonly TaskCompletionSource<bool> _finished =
+            new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private readonly PlayerDto _white;
         private readonly PlayerDto _black;
@@ -111,6 +113,13 @@ namespace Backgammon.Server.Matches
         public PlayerDto Black => _black;
 
         public bool InvolvesBot => _white.IsBot || _black.IsBot;
+
+        /// <summary>
+        /// Completes once the match has reached <see cref="MatchPhase.Finished"/> or
+        /// <see cref="MatchPhase.Aborted"/>, or once the session is disposed. The registry
+        /// uses it to evict the session instead of keeping every finished match in memory.
+        /// </summary>
+        public Task Finished => _finished.Task;
 
         /// <summary>Starts the actor loop. Safe to call once.</summary>
         public void Start()
@@ -196,6 +205,7 @@ namespace Backgammon.Server.Matches
             _disposed = true;
             _channel.Writer.TryComplete();
             _shutdown.Cancel();
+            _finished.TrySetResult(true);
 
             if (_loop is not null)
             {
@@ -747,6 +757,8 @@ namespace Backgammon.Server.Matches
                     now,
                     _shutdown.Token).ConfigureAwait(false);
             }
+
+            _finished.TrySetResult(true);
         }
 
         // ---------------------------------------------------------------------

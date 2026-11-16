@@ -1428,6 +1428,7 @@ Aşama 1 + Aşama 2 şemasının tamamını oluşturur.
 
 | Anahtar | Geliştirme | Üretim | Anlamı |
 |---|---|---|---|
+| `Match:FinishedRetentionSeconds` | `300` | `300` | Biten maçın kayıtta kalma süresi; sonuç okuyabilen istemci için |
 | `Database:AutoMigrate` | `true` | `false` | Açılışta `Migrate()` çağrılsın mı |
 | `Database:FailOnPendingMigrations` | `true` | `true` | Bekleyen migration varsa başlamayı reddet |
 
@@ -1728,6 +1729,7 @@ Seeded 3 chat room(s).
 Now listening on: https://[::]:5002
 Now listening on: http://localhost:5003
 Application started. Hosting environment: Production; Content root path: C:\BackgammonServer
+Evicted finished match m_...   (maç bittikten Match:FinishedRetentionSeconds sonra)
 ```
 
 Sağlık kontrolü (sunucu üzerinde):

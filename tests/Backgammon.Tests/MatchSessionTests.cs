@@ -314,11 +314,73 @@ namespace Backgammon.Tests
             await WaitForTurnAsync(session, CheckerColor.White);
 
             await session.AbortAsync(MatchEndReason.ServerAborted);
-            await Wait.UntilAsync(() => session.Phase == MatchPhase.Aborted, "the match aborted");
 
+            await Wait.UntilAsync(() => session.Phase == MatchPhase.Aborted, "the match aborted");
             var snapshot = await session.GetSnapshotAsync(White, CancellationToken.None);
             Assert.Equal(MatchPhase.Aborted, snapshot.State.Phase);
             Assert.Equal(MatchEndReason.ServerAborted, snapshot.State.EndReason);
+        }
+
+        [Fact]
+        public async Task Finished_CompletesWhenTheMatchIsAborted()
+        {
+            await using var db = TestDatabase.Create();
+            await using var session = new SessionBuilder(db).Build();
+            await session.BeginAsync();
+            await WaitForTurnAsync(session, CheckerColor.White);
+
+            Assert.False(session.Finished.IsCompleted);
+
+            await session.AbortAsync(MatchEndReason.ServerAborted);
+            await session.Finished.WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.True(session.Finished.IsCompletedSuccessfully);
+        }
+
+        [Fact]
+        public async Task Registry_EvictsTheSessionOnceTheMatchFinishes()
+        {
+            await using var db = TestDatabase.Create();
+            var builder = new SessionBuilder(db);
+            builder.With(o => o.FinishedRetentionSeconds = 0);
+            await using var registry = builder.BuildRegistry();
+
+            var white = new PlayerDto { PlayerId = White, DisplayName = "White" };
+            var black = new PlayerDto { PlayerId = Black, DisplayName = "Black" };
+            var session = await registry.CreateMatchAsync(white, black, CancellationToken.None);
+
+            Assert.Equal(1, registry.ActiveMatchCount);
+            Assert.NotNull(registry.GetForPlayer(White));
+
+            await session.AbortAsync(MatchEndReason.ServerAborted);
+            await Wait.UntilAsync(() => registry.Get(session.MatchId) is null, "the finished match was evicted");
+
+            Assert.Equal(0, registry.ActiveMatchCount);
+            Assert.Null(registry.GetForPlayer(White));
+            Assert.Null(registry.GetForPlayer(Black));
+        }
+
+        [Fact]
+        public async Task Registry_KeepsAFinishedMatchReadableDuringTheRetentionWindow()
+        {
+            await using var db = TestDatabase.Create();
+            var builder = new SessionBuilder(db);
+            builder.With(o => o.FinishedRetentionSeconds = 300);
+            await using var registry = builder.BuildRegistry();
+
+            var white = new PlayerDto { PlayerId = White, DisplayName = "White" };
+            var black = new PlayerDto { PlayerId = Black, DisplayName = "Black" };
+            var session = await registry.CreateMatchAsync(white, black, CancellationToken.None);
+
+            await session.AbortAsync(MatchEndReason.ServerAborted);
+            await Wait.UntilAsync(() => session.Phase == MatchPhase.Aborted, "the match aborted");
+
+            // A client that was offline when the match ended must still be able to read the result.
+            Assert.NotNull(registry.Get(session.MatchId));
+            Assert.Equal(0, registry.ActiveMatchCount);
+
+            var snapshot = await session.GetSnapshotAsync(White, CancellationToken.None);
+            Assert.Equal(MatchPhase.Aborted, snapshot.State.Phase);
         }
 
         [Fact]

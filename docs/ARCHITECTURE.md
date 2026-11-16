@@ -796,6 +796,8 @@ kopyalama desteklenmez.
 | R24 | **`Assets/packages.config` tam kapanış olarak elle tutuluyor** (NuGetForUnity CLI transitif çözümleme yapmaz) | Yeni bir MagicOnion sürümünde bağımlılık listesi elle güncellenmeli | Sürüm yükseltmesinde `dotnet list package --include-transitive` ile kapanış yeniden üretilir; `UNITY_INTEGRATION.md` §3.2'de komut var |
 | R25 | **TavlaAI motoru henüz tamamlanmadı**; adaptör `BackgammonEngine`/`LegalMoveGenerator` API'sine bağlı | Motor API'si kırıcı biçimde değişirse adaptör derlenmez | Adaptör tek projedir (`Backgammon.Rules.TavlaAI`); kural kodu etkilenmez. `TAVLAI_ENGINE` kapısı sayesinde motor yoksa çözüm yine derlenir. Bot sezgiseldir (`heuristic-pip-v1`); eğitilmiş ağ `ITavlaAiPositionScorer` ile bağlanır |
 | R26 | **`MessagePack` Unity'de 3.1.12'ye sabit**; sunucuyla aynı olmalı | Sürüm kayması tel formatını bozar | `Assets/packages.config` ve `Directory.Packages.props` birlikte güncellenir; `ProtocolVersion` uyuşmazlığı `ProtocolVersionMismatch` ile reddedilir |
+| R27 | **Biten maçlar `Match:FinishedRetentionSeconds` (300 s) boyunca kayıtta kalır** | Bellek kullanımı maç başına birkaç KB; 300 s sonra temizlenir | Kabul edildi — çevrimdışı biten maçın sonucunu okuyabilmek için gerekli |
+
 ## 17. Kaynaklar
 
 - .NET 10 supported OS: <https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md>

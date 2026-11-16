@@ -138,6 +138,13 @@ namespace Backgammon.Server.Configuration
 
         /// <summary>What to do with unfinished matches found at startup.</summary>
         public RestartPolicy RestartPolicy { get; set; } = RestartPolicy.Resume;
+
+        /// <summary>
+        /// How long a finished match stays in the registry so a reconnecting client can still
+        /// read the final state. After this window the session is evicted and disposed.
+        /// </summary>
+        [Range(0, 3600)]
+        public int FinishedRetentionSeconds { get; set; } = 300;
     }
 
     public enum RestartPolicy
