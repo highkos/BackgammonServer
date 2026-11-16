@@ -501,6 +501,50 @@ oyuncudayken ve zar sunucudan geldiğinde açılır.
 maç skoru, `MoveSequence` ↔ `MoveDto` gidiş-dönüşü, `Hit` bayrağının konumdan
 türetilmesi. Unity batchmode: **20/20 EditMode testi geçti**.
 
+#### 5.4.1 Panelin kendini kurması — **uygulandı**
+
+Bileşenin sahneye elle eklenmesi kırılgandı: `Main.unity` `SceneBuilder` ile
+yeniden üretildiğinde veya oyun başka bir sahneye geçtiğinde çevrimiçi panel
+sessizce kayboluyordu. Bu yüzden `OnlineGameBridge` kendini kendisi kurar:
+
+```csharp
+[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+private static void RegisterAutoInstall()
+{
+    SceneManager.sceneLoaded -= OnSceneLoaded;   // domain reload kapalıyken çift aboneliği önler
+    SceneManager.sceneLoaded += OnSceneLoaded;
+}
+
+private static void OnSceneLoaded(Scene scene, LoadSceneMode mode) => EnsureInstalled();
+```
+
+`EnsureInstalled()` `GameBootstrap.Instance` yoksa hiçbir şey yapmaz; böylece
+çevrimdışı oyun ve menü sahneleri etkilenmez. `SceneBuilder` ayrıca bileşeni
+sahneye de ekler (yeni üretilen sahneler için çift güvence).
+
+**Nasıl denenir.**
+
+1. Unity'de `Assets/Scenes/Main.unity` açılır.
+2. **Play**'e basılır. Sol altta panel görünür:
+   `Cevrimdisi` / `[Cevrimici oyna] [Vazgec] [Cevrimdisi]`
+3. **Cevrimici oyna** → `https://game.koseli.com.tr:5002` (canlı, `Rules:Provider=TavlaAI`).
+4. Durum: `Baglaniyor...` → `Baglandi` → `Rakip araniyor...`
+5. `Matchmaking:BotFallbackSeconds` (10 s) sonra rakip bulunamazsa
+   `Rakip bulunamadi, bot ile oynuyorsun` ve maç başlar.
+6. **Cevrimdisi** → yerel moda döner.
+
+**Doğrulama.** `Assets/Backgammon.Online/Tests/PlayMode/OnlineBridgeInstallTests.cs`
+— 3 test: sahne yüklendiğinde köprünün kurulması, panelin ve üç düğmenin
+varlığı, `EnsureInstalled()`'ın tekrar çağrıldığında ikinci bir köprü
+kurmaması. Unity batchmode: **46/46 PlayMode testi geçti**.
+
+> **Not.** Bu testler, `GameBootstrap`'ın `DontDestroyOnLoad` olmasından
+> kaynaklanan gerçek bir hatayı ortaya çıkardı: sahne kaldırıldığında görünümler
+> yok ediliyor ama `GameBootstrap` yaşamaya devam ediyor ve `RefreshViews()`
+> yok edilmiş `RectTransform`'a dokunup `MissingReferenceException` fırlatıyordu.
+> `Update()` ve `RefreshViews()` artık `BoardView == null` kontrolüyle erken
+> çıkıyor.
+
 ## 6. Android kontrol listesi
 
 - [ ] **TLS zorunlu.** Cleartext HTTP/2 Android'de çalışmaz. `http://` yok.

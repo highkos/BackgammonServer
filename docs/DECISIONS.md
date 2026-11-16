@@ -1273,3 +1273,29 @@ ilkesi (ADR-004) her iki tarafta da bozulmamalı.
 - `Assets/packages.config` NuGetForUnity CLI ile restore edilir; Unity Editor'de
   `NuGet > Restore Packages` de aynı sonucu verir. Bağımlılık listesi **tam kapanış**
   olarak elle tutulur çünkü CLI transitif çözümleme yapmaz (R24).
+
+## ADR-039 — Çevrimiçi panelin kendini kurması
+
+**Bağlam.** `OnlineGameBridge` bileşeni `Main.unity` sahnesine elle eklenmişti.
+Sahne `SceneBuilder` ile yeniden üretildiğinde veya oyun başka bir sahneye
+geçtiğinde bileşen kayboluyor ve çevrimiçi mod sessizce devre dışı kalıyordu.
+Kullanıcı Unity'yi açtığında paneli göremedi.
+
+**Karar.** Bileşen kendini kurar:
+
+- `[RuntimeInitializeOnLoadMethod(BeforeSceneLoad)]` → `SceneManager.sceneLoaded`
+  aboneliği (tek seferlik `AfterSceneLoad` yalnızca ilk sahne için çalışırdı).
+- `EnsureInstalled()` `GameBootstrap.Instance` yoksa hiçbir şey yapmaz; çevrimdışı
+  oyun ve menü sahneleri etkilenmez.
+- `SceneBuilder` bileşeni sahneye de eklemeye devam eder (yeni sahneler için
+  çift güvence).
+
+**Sonuç.** Sahne düzenlemesi artık gerekmiyor; panel her sahne yüklemesinde
+kurulur. `EnsureInstalled()` saf statik metot olduğu için PlayMode testinden
+doğrulanabilir.
+
+**Yan bulgu.** PlayMode testleri `GameBootstrap`'ın `DontDestroyOnLoad` olmasından
+kaynaklanan gerçek bir hatayı ortaya çıkardı: sahne kaldırıldığında görünümler
+yok ediliyor, `RefreshViews()` yok edilmiş `RectTransform`'a dokunup
+`MissingReferenceException` fırlatıyordu. `Update()` ve `RefreshViews()` artık
+`BoardView == null` kontrolüyle erken çıkıyor (risk R28 kapandı).
