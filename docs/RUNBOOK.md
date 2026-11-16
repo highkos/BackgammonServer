@@ -14,6 +14,9 @@ Barındırma: **Kestrel, Windows Service olarak**. IIS kullanılmaz.
 8. [Çökme sonrası otomatik yeniden başlatma](#8-çökme-sonrası-otomatik-yeniden-başlatma)
 9. [Sorun giderme](#9-sorun-giderme)
 10. [Plan B: TLS/HTTP2 çalışmazsa](#10-plan-b-tlshttp2-çalışmazsa)
+11. [Bakım penceresi](#11-bakım-penceresi)
+12. [Oyun sunucusu altyapısı (`game.koseli.com.tr`)](#12-oyun-sunucusu-altyapısı-gamekoselicomtr)
+13. [Canlı dağıtım (Windows Service)](#13-canlı-dağıtım-windows-service)
 
 ---
 
@@ -376,6 +379,91 @@ https://api.koseli.com.tr/weatherforecast  -> 200  ssl_verify=0
 HTTP/2 uyumlu cipher suite ile gerçek MagicOnion gRPC çağrısı başarılıdır** —
 hem loopback hem internet üzerinden. **Plan B'ye (bkz. §10) gerek yoktur.**
 
+### 2.6.1 Oyun sunucusu alan adı ile doğrulama (`game.koseli.com.tr`)
+
+§2.6'daki kanıt `api.koseli.com.tr` sertifikasıyla alınmıştı. Oyun sunucusu
+**`game.koseli.com.tr`** üzerinde yayınlanacağı için aynı doğrulama, o alan adına
+ait **gerçek Let's Encrypt sertifikasıyla** (WebHosting store, thumbprint
+`A8C8D0A024CAC16D8048EA1D37FCC3265E158011`, geçerlilik bitişi 2027-02-12)
+tekrarlandı.
+
+**DNS (ölçülen):** `game.koseli.com.tr` → `A` → canlı sunucu IP'si (TTL 3600),
+hem genel DNS'ten hem sunucunun kendi DNS'inden aynı sonuç.
+
+**Probe:** `net10.0` Kestrel, `ListenAnyIP(5443, Http1AndHttp2 + UseHttps)` ve
+`ListenAnyIP(5444, Http2)` (h2c), `AddGrpcHealthChecks()` +
+`MapGrpcHealthChecksService()`. Sertifika Kestrel'e **store thumbprint** ile
+verildi. Her istekte `HttpContext.Request.Protocol`,
+`ITlsHandshakeFeature.Protocol` ve `ITlsHandshakeFeature.NegotiatedCipherSuite`
+loglandı.
+
+**a) Geliştirme makinesinden internet üzerinden, tam sertifika doğrulaması
+(`--insecure` YOK):**
+
+```text
+CLIENT OK url=https://game.koseli.com.tr:5443 status=Serving
+```
+
+Sunucu tarafı günlük:
+
+```text
+REQ POST /grpc.health.v1.Health/Check | http=HTTP/2 | tls=Tls12 | cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 | remote=::ffff:<geliştirme-makinesi-IP>
+info: Microsoft.AspNetCore.Hosting.Diagnostics[2] Request finished HTTP/2 POST https://game.koseli.com.tr:5443/grpc.health.v1.Health/Check - 200 - application/grpc 168.5532ms
+```
+
+**b) Sunucunun kendisinden loopback (varsayılan TLS 1.2+1.3):**
+
+```text
+CLIENT OK url=https://127.0.0.1:5443 status=Serving
+REQ POST /grpc.health.v1.Health/Check | http=HTTP/2 | tls=Tls13 | cipher=TLS_AES_256_GCM_SHA384 | remote=::ffff:127.0.0.1
+```
+
+**c) Sunucunun kendisinden loopback, TLS 1.3 zorlanmış (`SslProtocols.Tls13`):**
+
+```text
+CLIENT OK url=https://127.0.0.1:5443 status=Serving
+REQ POST /grpc.health.v1.Health/Check | http=HTTP/2 | tls=Tls13 | cipher=TLS_AES_256_GCM_SHA384 | remote=::ffff:127.0.0.1
+```
+
+**d) h2c (şifresiz HTTP/2, geliştirme profili) — loopback:**
+
+```text
+CLIENT OK url=http://127.0.0.1:5444 status=Serving
+REQ POST /grpc.health.v1.Health/Check | http=HTTP/2 | tls=none | cipher=none | remote=::ffff:127.0.0.1
+```
+
+**Özet tablo (ölçülen):**
+
+| Yol | HTTP | TLS | Cipher |
+| --- | --- | --- | --- |
+| İnternet → `game.koseli.com.tr:5443` (tam doğrulama) | `HTTP/2` | `Tls12` | `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384` |
+| Loopback `:5443` (varsayılan) | `HTTP/2` | `Tls13` | `TLS_AES_256_GCM_SHA384` |
+| Loopback `:5443` (TLS 1.3 zorunlu) | `HTTP/2` | `Tls13` | `TLS_AES_256_GCM_SHA384` |
+| Loopback `:5444` (h2c) | `HTTP/2` | — | — |
+
+> **Neden internet testinde `Tls12`?** Bu **istemci tarafı** bir kısıttır, sunucu
+> tarafı değil. Geliştirme makinesi Windows 10 (build 19045) Schannel'inde
+> `HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3`
+> anahtarı **yoktur** (ölçüldü) — yani Windows 10'da TLS 1.3 istemci olarak
+> varsayılan kapalıdır. Sunucu TLS 1.3'ü sunmaktadır; loopback kanıtı (`Tls13`)
+> bunu doğrular. TLS 1.3 istemci tarafında açmak için (**yönetici**, **yeniden
+> başlatma**):
+>
+> ```powershell
+> $k = 'HKLM:\SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols\TLS 1.3\Client'
+> New-Item -Path $k -Force | Out-Null
+> New-ItemProperty -Path $k -Name 'Enabled'           -Value 1 -PropertyType DWord -Force | Out-Null
+> New-ItemProperty -Path $k -Name 'DisabledByDefault' -Value 0 -PropertyType DWord -Force | Out-Null
+> ```
+>
+> Bu **zorunlu değildir**: TLS 1.2 + `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`
+> (AEAD, PFS) HTTP/2 için tam uyumludur ve Android/IL2CPP istemcisi için de
+> yeterlidir. Yalnızca TLS 1.3 zorlamak isteyen istemciler için gereklidir.
+
+**Temizlik:** Probe uygulaması, geçici `BG-TLS-Probe-5443` güvenlik duvarı
+kuralı ve `C:\Temp\bg-tls-*` klasörleri doğrulama sonunda **silinmiştir**
+(ölçüldü: kural sayısı 0, klasör yok).
+
 ### 2.7 Bu makinede UYGULANAMAYAN / UYGULANMAYAN adımlar
 
 | Adım | Durum | Neden | Etki |
@@ -713,7 +801,7 @@ https://api.koseli.com.tr/weatherforecast  -> 200  ssl_verify=0
 ```powershell
 dotnet publish src\Backgammon.Server\Backgammon.Server.csproj `
 	-c Release -r win-x64 --self-contained false `
-	-o C:\Services\BackgammonServer
+	-o C:\BackgammonServer
 ```
 
 Framework-dependent için `Backgammon.Server.csproj` içinde:
@@ -727,9 +815,9 @@ Framework-dependent için `Backgammon.Server.csproj` içinde:
 ### 4.2 Kurulum (**yönetici**)
 
 ```powershell
-$exe = 'C:\Services\BackgammonServer\Backgammon.Server.exe'
+$exe = 'C:\BackgammonServer\Backgammon.Server.exe'
 New-Service -Name 'BackgammonServer' `
-	-BinaryPathName "`"$exe`" --contentRoot `"C:\Services\BackgammonServer`"" `
+	-BinaryPathName "`"$exe`" --contentRoot `"C:\BackgammonServer`"" `
 	-DisplayName 'Backgammon Game Server' `
 	-Description 'Authoritative backgammon match server (Kestrel, gRPC/HTTP2).' `
 	-StartupType Automatic
@@ -752,7 +840,7 @@ sc.exe delete 'BackgammonServer'
 
 ```powershell
 Stop-Service -Name 'BackgammonServer'
-# yeni sürümü C:\Services\BackgammonServer üzerine kopyala
+# yeni sürümü C:\BackgammonServer üzerine kopyala
 Start-Service -Name 'BackgammonServer'
 ```
 
@@ -882,7 +970,7 @@ C:\Backups\
 │   ├── mail\{postoffices,config}.zip
 │   ├── iis\{applicationHost.config,sites.json,site-01..05.zip}
 │   ├── dns\{koseli.com.tr,177.227.192.in-addr.arpa}.dns
-│   └── game\backgammon.db          (oyun sunucusu kurulduktan sonra)
+│   └── game\backgammon.db          (oyun sunucusu veritabanı, VACUUM INTO ile)
 ├── Staging\                        <- yalnızca çalışma sırasında dolu
 ├── DNS\                            <- BG-DNS-ZoneBackup (03:30)
 └── logs\backup-*.log
@@ -972,7 +1060,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File C:\Services\Backup\Restore-A
 ### 6.6 Oyun veritabanı tek başına
 
 ```powershell
-& 'C:\Tools\sqlite3.exe' 'C:\Services\BackgammonServer\Data\backgammon.db' "VACUUM INTO 'C:\Backups\manual\backgammon.db';"
+& 'C:\Tools\sqlite3.exe' 'C:\BackgammonServer\data\backgammon.db' "VACUUM INTO 'C:\Backups\manual\backgammon.db';"
 & 'C:\Tools\sqlite3.exe' 'C:\Backups\manual\backgammon.db' 'PRAGMA integrity_check;'
 ```
 
@@ -991,7 +1079,7 @@ Invoke-RestMethod http://localhost:5002/health/live
 Invoke-RestMethod http://localhost:5002/health/ready
 ```
 
-Günlükler: `C:\Services\BackgammonServer\logs\backgammon-<tarih>.log`
+Günlükler: `C:\BackgammonServer\logs\backgammon-<tarih>.log`
 (Serilog, günlük döner, 14 gün / 100 MB).
 
 Kritik olaylar ayrıca Windows EventLog'a düşer (kaynak: `BackgammonServer`).

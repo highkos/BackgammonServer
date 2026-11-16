@@ -343,6 +343,12 @@ static void ConfigurePipeline(WebApplication app)
         context => context.Connection.LocalPort == transport.HealthPort,
         branch => branch.Run(WriteHealthAsync));
 
+    var transportLogger = app.Services
+        .GetRequiredService<ILoggerFactory>()
+        .CreateLogger("Backgammon.Server.Transport");
+
+    app.Use((context, next) => TransportDiagnostics.InvokeAsync(context, next, transportLogger));
+
     app.UseSerilogRequestLogging();
     app.UseRouting();
     app.UseAuthentication();

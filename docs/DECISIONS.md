@@ -334,6 +334,22 @@ TLS + MagicOnion gRPC uçtan uca çalışıyor; TLS 1.3 gerçekten müzakere edi
 TLS 1.0/1.1 kapalı; gerçek CA sertifikaları bağlı. Plan B seçenekleri (ters
 vekil, işletim sistemi taşıma, WebSocket) RUNBOOK §10'da yedek olarak korunur.
 
+**Ek doğrulama — oyun sunucusu alan adı (2026-11-16).** Aynı doğrulama, oyun
+sunucusunun gerçek alan adı ve sertifikasıyla (`game.koseli.com.tr`, WebHosting
+store, thumbprint `A8C8D0A0…`, bitiş 2027-02-12) tekrarlandı:
+
+| Yol | HTTP | TLS | Cipher |
+|---|---|---|---|
+| İnternet → `https://game.koseli.com.tr:5443` (tam sertifika doğrulaması) | `HTTP/2` | `Tls12` | `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384` |
+| Sunucu loopback `:5443` (varsayılan) | `HTTP/2` | `Tls13` | `TLS_AES_256_GCM_SHA384` |
+| Sunucu loopback `:5443` (`SslProtocols.Tls13` zorunlu) | `HTTP/2` | `Tls13` | `TLS_AES_256_GCM_SHA384` |
+| Sunucu loopback `:5444` (h2c, şifresiz) | `HTTP/2` | — | — |
+
+İnternet testinde `Tls12` görülmesi yine **istemci tarafı** kısıtıdır: geliştirme
+makinesinde `SCHANNEL\Protocols\TLS 1.3\Client` anahtarı **yoktur** (ölçüldü),
+yani Windows 10'da TLS 1.3 istemci olarak varsayılan kapalıdır. Sunucu TLS 1.3
+sunmaktadır. Ayrıntı ve açma adımı: RUNBOOK §2.6.1.
+
 ---
 
 ## ADR-012 — Bot maçları derecelendirmesiz
@@ -1118,5 +1134,55 @@ karşılaştırılır; eşleşirse maskeleme atlanır. `sikke`, `piknik`, `gotik
 derlenmiş `Backgammon.Rules` Unity'de çalıştığı için istemci iyimser yerel
 maskeleme yaparken sunucuyla **birebir** aynı sonucu üretir. `Placeholder`
 sağlayıcısı testler için korunur ama üretimde açılışta uyarı loglar.
+
+---
+
+## ADR-037 — Canlı dağıtım: Kestrel Windows Service, sırlar makine ortam değişkeninde, taşıma teşhisi
+
+**Bağlam.** Aşama 3 kapsamında sunucu gerçek canlı makineye kuruldu. IIS 80/443'ü
+kullanıyor (MailEnable + 5 site), bu yüzden oyun sunucusu ayrı port ve ayrı süreç
+olarak çalışmak zorunda. Sırların repoda olmaması ve canlıda gRPC'nin gerçekten
+HTTP/2 + TLS üzerinden gittiğinin sürekli kanıtlanabilmesi gerekiyordu.
+
+**Karar.**
+
+1. **Barındırma:** `BackgammonServer` Windows Service (`UseWindowsService`),
+   Automatic (Delayed), `LocalSystem`, `sc.exe failure` 5s/15s/60s yeniden
+   başlatma. IIS, ters vekil veya Docker **yok** (ADR-005, ADR-017).
+2. **Dizinler:** uygulama `C:\BackgammonServer`, veri `C:\BackgammonServer\data`,
+   günlük `C:\BackgammonServer\logs`. Yedekleme bu yolu kullanır (ADR-025).
+3. **Sırlar:** `Auth__SigningKey` ve `Auth__DeviceIdPepper` **makine** ortam
+   değişkeni olarak tutulur (48 bayt rastgele, base64). `appsettings.Production.json`
+   içinde `Auth` bölümü **yoktur**; eksikse `OptionsValidationException` ile
+   açılışta durur. `ASPNETCORE_ENVIRONMENT` / `DOTNET_ENVIRONMENT` = `Production`.
+4. **Şema:** ilk açılışta `Database__AutoMigrate=true` ile migration uygulandı,
+   ardından değişken kaldırıldı. Kalıcı yapılandırmada `Database:AutoMigrate=false`
+   ve `FailOnPendingMigrations=true` (ADR-034).
+5. **Taşıma teşhisi:** `Infrastructure/TransportDiagnostics.cs` her **bağlantı**
+   için bir kez `http=`, `tls=`, `cipher=` loglar (`Connection.Id` ile
+   tekilleştirilir, 4096 kayıtla sınırlı). İstek başına gürültü yok.
+
+**Gerekçe.**
+
+- Windows Service, IIS'in 80/443'üne dokunmadan çalışır ve makine yeniden
+  başladığında kendiliğinden açılır; oturum açık olması gerekmez.
+- Makine ortam değişkeni, `appsettings.Production.json` dosyasına sır yazmadan
+  dağıtımı mümkün kılar; dosya repoda tutulabilir.
+- Bağlantı başına tek satır log, "çalışıyor mu" sorusunu her an ölçülebilir
+  kanıta çevirir. Ölçülen kanıt: `http=HTTP/2 tls=Tls12
+  cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384` (internet) ve `tls=Tls13`
+  (loopback).
+
+**Sonuç / ölçüm (2026-11-16).** Servis `Running`; `[::]:5002` (TLS/HTTP2) ve
+`localhost:5003` (health) dinleniyor; health `{"status":"ok"}`. Uçtan uca canlı
+sonda: misafir girişi (protokol 2), dört Aşama 2 hub'ı bağlandı, sezon +
+sıralama + 3 sohbet odası, kuyruk → 10,1 s sonra bot eşleşmesi, tur kabulü
+(`version=2`), olaylar `TurnApplied,TurnStarted,TurnApplied,TurnStarted`, hata yok.
+Yedekleme 15 artefakt / 161,3 MB / 32 s, tümü SHA256 doğrulandı.
+
+**Bedeli / riski.** Tek örnek varsayımı sürüyor (R17, R18). Sırlar makine
+kapsamında olduğu için sunucuya erişen her yönetici onları okuyabilir; bu,
+paylaşımlı canlı makinede kabul edilen bir ödünleşimdir. `TransportDiagnostics`
+gürültü yaparsa kategori `Warning`'e çekilir (R22).
 
 ---

@@ -50,7 +50,7 @@ param(
 	[switch]$RestoreGame,
 	[switch]$Force,
 	[string]$SqlInstance = '.',
-	[string]$GameDataDir = 'C:\Services\BackgammonServer\Data'
+	[string]$GameDataDir = 'C:\BackgammonServer\data'
 )
 
 $ErrorActionPreference = 'Stop'

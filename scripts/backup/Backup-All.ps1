@@ -36,7 +36,7 @@ param(
 	[string]$Root = 'C:\Backups',
 	[int]$MinFreeGb = 5,
 	[string]$SqlInstance = '.',
-	[string]$GameDataDir = 'C:\Services\BackgammonServer\Data',
+	[string]$GameDataDir = 'C:\BackgammonServer\data',
 	[string]$SqliteExe = 'C:\Tools\sqlite3.exe',
 	[switch]$SkipSql,
 	[switch]$SkipMail,

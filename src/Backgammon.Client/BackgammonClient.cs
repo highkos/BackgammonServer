@@ -49,6 +49,7 @@ namespace Backgammon.Client
         private IBackgammonHub? _hub;
         private Task? _watchTask;
         private LoginResponse? _login;
+        private ClientSession? _session;
         private MatchSnapshotDto? _snapshot;
         private string? _ticketId;
         private long _clientSeq;
@@ -76,6 +77,15 @@ namespace Backgammon.Client
             get { lock (_stateLock) { return _state; } }
         }
 
+        /// <summary>The configuration this instance was created with.</summary>
+        public ClientOptions Options => _options;
+
+        /// <summary>
+        /// The dispatcher used to marshal every callback onto the host's thread. Shared with
+        /// the Stage 2 hub clients so all callbacks arrive on the same thread.
+        /// </summary>
+        public IDispatcher Dispatcher => _dispatcher;
+
         /// <summary>The logged-in player, or <c>null</c> before the first successful login.</summary>
         public PlayerDto? Player
         {
@@ -90,6 +100,21 @@ namespace Backgammon.Client
 
         /// <summary>True when the hub is connected and the session has been recovered.</summary>
         public bool IsConnected => State == ConnectionState.Connected;
+
+        /// <summary>
+        /// The authenticated connection shared with the Stage 2 hub clients (chat, social,
+        /// spectator, leaderboard), or <c>null</c> before the first successful login.
+        /// </summary>
+        public ClientSession? Session
+        {
+            get { lock (_stateLock) { return _session; } }
+        }
+
+        /// <summary>
+        /// Raised on the dispatcher whenever a new authenticated session becomes available,
+        /// including after every successful reconnect. Hub clients re-attach here.
+        /// </summary>
+        public event Action<ClientSession>? SessionEstablished;
 
         // ---------------------------------------------------------------------
         // Public API
@@ -389,12 +414,16 @@ namespace Backgammon.Client
                     " but this client requires at least " + ProtocolVersion.MinimumSupported + ".");
             }
 
+            var session = new ClientSession(channel, login.AccessToken, login.Player);
+
             lock (_stateLock)
             {
                 _login = login;
+                _session = session;
             }
 
             Log("Logged in as " + login.Player.PlayerId + " (" + login.Player.DisplayName + ").");
+            Dispatch(() => SessionEstablished?.Invoke(session));
             return login;
         }
 
@@ -659,6 +688,11 @@ namespace Backgammon.Client
                 }
             }
 
+            lock (_stateLock)
+            {
+                _session = null;
+            }
+
             var channel = _channel;
             _channel = null;
             if (channel is not null)
@@ -758,57 +792,9 @@ namespace Backgammon.Client
         /// </summary>
         private GameErrorException TranslateRpcException(RpcException exception)
         {
-            var code = ErrorCode.InternalError;
-            var message = exception.Status.Detail;
-
-            // Streaming hubs forward only the status detail of a ReturnStatusException, so the
-            // error code travels inside it. Trailers are still honoured for unary services.
-            if (GameErrorDetail.TryParse(exception.Status.Detail, out var parsedCode, out var parsedMessage))
-            {
-                code = parsedCode;
-                message = parsedMessage;
-            }
-            else
-            {
-                var codeValue = FindTrailer(exception.Trailers, GameErrorTrailerKeys.CodeKey);
-                if (codeValue is not null && int.TryParse(codeValue, out var numeric))
-                {
-                    code = (ErrorCode)numeric;
-                }
-
-                var messageValue = FindTrailer(exception.Trailers, GameErrorTrailerKeys.MessageKey);
-                if (!string.IsNullOrEmpty(messageValue))
-                {
-                    message = messageValue;
-                }
-            }
-
-            if (string.IsNullOrEmpty(message))
-            {
-                message = "The server rejected the request.";
-            }
-
-            var error = new GameErrorException(code, message, exception);
+            var error = GameErrorTranslator.Translate(exception);
             Dispatch(() => _game.OnError(error.ToErrorInfo()));
             return error;
-        }
-
-        private static string? FindTrailer(Metadata? trailers, string key)
-        {
-            if (trailers is null)
-            {
-                return null;
-            }
-
-            foreach (var entry in trailers)
-            {
-                if (string.Equals(entry.Key, key, StringComparison.OrdinalIgnoreCase))
-                {
-                    return entry.Value;
-                }
-            }
-
-            return null;
         }
 
         // ---------------------------------------------------------------------

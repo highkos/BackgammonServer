@@ -4,10 +4,12 @@ Online tavla oyunu için **otoriter (server-authoritative)** sunucu altyapısı.
 ASP.NET Core + MagicOnion (gRPC/HTTP2 + MessagePack). İstemci Unity/C# (Android,
 Google Play hedefli).
 
-> **Durum: Aşama 1 ve Aşama 2 (sunucu tarafı) tamamlandı.** 211 test yeşil,
-> derleme 0 uyarı. Aşama 2 sosyal özellikleri (sohbet, arkadaş/engel/şikâyet,
-> seyirci, sıralama) sunucuda çalışıyor; gerçek küfür filtresi etkin. Unity
-> istemcisi henüz yok.
+> **Durum: Aşama 1, Aşama 2 ve Aşama 3 tamamlandı.** 265 test yeşil, derleme
+> 0 uyarı. Aşama 2 sosyal özellikleri (sohbet, arkadaş/engel/şikâyet, seyirci,
+> sıralama) sunucuda çalışıyor; gerçek küfür filtresi etkin. Aşama 3'te istemci
+> sarmalayıcıları, motor uyum testi, Windows Server 2022 TLS doğrulaması ve
+> **canlıya dağıtım** (`game.koseli.com.tr:5002`, Windows Service) tamamlandı.
+> Unity istemcisi henüz yok.
 
 ---
 
@@ -19,6 +21,7 @@ Google Play hedefli).
 - [Hızlı başlangıç](#hızlı-başlangıç)
 - [Geliştirme: cleartext (h2c) vs TLS](#geliştirme-cleartext-h2c-vs-tls)
 - [Sırlar](#sırlar)
+- [İstemci kütüphanesi (Unity'ye hazır)](#i̇stemci-kütüphanesi-unityye-hazır)
 - [Gerçek tavla motoru ve bot adaptörü](#gerçek-tavla-motoru-ve-bot-adaptörü)
 - [Dokümanlar](#dokümanlar)
 - [Yedekleme (canlı sunucu)](#yedekleme-canlı-sunucu)
@@ -224,8 +227,12 @@ Sertifika ve TLS/HTTP2 adımları: [`docs/RUNBOOK.md` §2–3](docs/RUNBOOK.md).
 | Sertifika deposu | `LocalMachine\WebHosting` (IIS'e bağlı değil) |
 | Güvenlik duvarı | `BG-GameServer-5002` (TCP 5002) |
 | Dağıtım dizini | `C:\BackgammonServer` |
+| Windows Service | `BackgammonServer` — Automatic (Delayed), LocalSystem, `sc.exe failure` 5s/15s/60s |
+| Health | `http://localhost:5003/health/ready` (yalnızca loopback) |
+| Veritabanı | `C:\BackgammonServer\data\backgammon.db` (SQLite, WAL) |
+| Günlükler | `C:\BackgammonServer\logs\backgammon-<tarih>.log` |
 
-Kurulum, doğrulama ve sorun giderme: [`docs/RUNBOOK.md` §12](docs/RUNBOOK.md).
+Kurulum, doğrulama ve sorun giderme: [`docs/RUNBOOK.md`](docs/RUNBOOK.md) §12–§13.
 
 ---
 
@@ -240,21 +247,55 @@ Kurulum, doğrulama ve sorun giderme: [`docs/RUNBOOK.md` §12](docs/RUNBOOK.md).
 ```powershell
 cd src\Backgammon.Server
 dotnet user-secrets init
-dotnet user-secrets set "Authentication:Jwt:SigningKey" "<en az 32 bayt>"
-dotnet user-secrets set "Authentication:DevicePepper" "<rastgele>"
+dotnet user-secrets set "Auth:SigningKey" "<en az 32 bayt>"
+dotnet user-secrets set "Auth:DeviceIdPepper" "<en az 32 karakter>"
 dotnet user-secrets set "Transport:Tls:CertificatePassword" "<pfx parolası>"
 ```
 
 ### Canlı (makine ortam değişkeni)
 
 ```powershell
-[Environment]::SetEnvironmentVariable('Authentication__Jwt__SigningKey', '<değer>', 'Machine')
-[Environment]::SetEnvironmentVariable('Authentication__DevicePepper', '<değer>', 'Machine')
+[Environment]::SetEnvironmentVariable('Auth__SigningKey', '<değer>', 'Machine')
+[Environment]::SetEnvironmentVariable('Auth__DeviceIdPepper', '<değer>', 'Machine')
 [Environment]::SetEnvironmentVariable('Transport__Tls__CertificatePassword', '<değer>', 'Machine')
 ```
 
+Canlıda `appsettings.Production.json` içinde **`Auth` bölümü yoktur**; değerler
+yalnızca makine ortam değişkeninden gelir. Eksikse uygulama `OptionsValidationException`
+ile **başlamaz** (fail-fast).
+
 Şablon: [`appsettings.Secrets.example.json`](appsettings.Secrets.example.json)
 (boş değerler, yalnızca anahtar isimleri).
+
+---
+
+## İstemci kütüphanesi (Unity'ye hazır)
+
+`Backgammon.Client` (`netstandard2.1`) UI'dan bağımsızdır ve Unity'ye özel **hiçbir
+tip içermez**. Aşama 1 hub'ı `BackgammonClient` ile, Aşama 2 hub'ları ise
+`Stage2Clients` paketiyle sarmalanmıştır.
+
+| Sınıf | Görev |
+| --- | --- |
+| `BackgammonClient` | Giriş, eşleşme, maç, hamle, otomatik yeniden bağlanma, oturum kurtarma, durum senkronu |
+| `ClientSession` | Değişmez `(GrpcChannel, AccessToken, PlayerDto)`; her çağrıya `authorization` başlığı ekler |
+| `GameErrorTranslator` | `RpcException` → `GameErrorException`; `"<kod>|<mesaj>"` tel formatını tek yerde çözer |
+| `Stage2HubClient<THub, TReceiver>` | Dört Aşama 2 sarmalayıcısının ortak tabanı |
+| `ChatClient` / `SocialClient` / `SpectatorClient` / `LeaderboardClient` | Hub başına sarmalayıcı + C# olayları |
+| `Stage2Clients` | Dördünü bir arada tutar; oturum kurulunca **otomatik bağlanır**, yeniden bağlanmada tekrar bağlanır, hub bazında hatayı izole eder |
+
+```csharp
+await using var stage2 = new Stage2Clients(client);
+await stage2.WhenAttached.WaitAsync(TimeSpan.FromSeconds(10));   // WhenAttached bir Task özelliğidir
+
+stage2.Chat.MessageReceived += m => dispatcher.Post(() => ui.AddMessage(m));
+await stage2.Chat.SendMessageAsync(new SendMessageRequest { ChannelId = "room:tr-general", Content = "selam" });
+```
+
+**Unity ana iş parçacığı.** Kütüphane hiçbir zaman `SynchronizationContext` varsaymaz;
+olaylar arka planda gelir. Unity tarafında `BackgammonClient.Dispatcher` (veya kendi
+`IDispatcher` uygulamanız) üzerinden ana iş parçacığına geçin. Ayrıntı:
+[`docs/UNITY_INTEGRATION.md`](docs/UNITY_INTEGRATION.md).
 
 ---
 
@@ -352,6 +393,8 @@ Ayrıntı: [`docs/RUNBOOK.md`](docs/RUNBOOK.md) §6, karar: `DECISIONS.md` ADR-0
 | Birim (Aşama 2) | Kanal kimliği dilbilgisi, içerik filtresi (normalizasyon, kaçış varyantları, beyaz liste, şiddet politikası), lig kademesi, sohbet hız sınırı, batch/sıra, arkadaş/engel/şikâyet servisleri, seyirci gecikmesi, şema sürüklenmesi | `tests\Backgammon.Tests` |
 | Entegrasyon | Gerçek sunucu sürecine karşı: iki istemci eşleşme + maç, kopma/geri dönme, hükmen, bot, yavaş bot, yeniden başlatma | `tests\Backgammon.Tests` |
 | Entegrasyon (Aşama 2) | Gerçek sunucuya karşı: sohbet (maç/oda/DM), arkadaşlık, engel, şikâyet, seyirci katılımı, sıralama | `tests\Backgammon.Tests` |
+| Birim (Aşama 3) | İstemci sarmalayıcıları: `ClientSession`, `GameErrorTranslator`, `Stage2HubClient`, dört hub sarmalayıcısı, `Stage2Clients` bağlanma/yeniden bağlanma/izolasyon | `tests\Backgammon.Tests\ClientWrapperTests.cs` |
+| Uyum (Aşama 3) | `GameRulesConformanceTests` — 30 testlik motor sertifikasyon paketi (determinizm, sürüm ilerlemesi, geçersiz hamle reddi, zar tüketimi, maç bitişi, bot hamlesi, statik durum yokluğu) | `tests\Backgammon.Tests\RulesConformanceTests.cs` |
 | Konsol | Tüm senaryolar `PASS`/`FAIL` (kabul kanıtı) | `src\Backgammon.TestClient` |
 | Yük | 200 eşzamanlı maç (400 bağlantı), rastgele kopmalar | `--scenario load-200` |
 
@@ -360,10 +403,21 @@ dotnet test
 dotnet run --project src\Backgammon.TestClient -- --scenario all
 ```
 
-`dotnet test` **211 test** çalıştırır (198 birim + 13 entegrasyon). Entegrasyon
+`dotnet test` **265 test** çalıştırır (252 birim/uyum + 13 entegrasyon). Entegrasyon
 testleri gerçek `Backgammon.Server` sürecini başlatır, bu yüzden toplam süre
 ~35 s'dir. Konsol istemci senaryoları ayrıca korunur; `--scenario all` 10 senaryoyu
 sırayla çalıştırır (~3,5 dk).
+
+**Gerçek motoru sertifiye etmek.** `GameRulesConformanceTests` soyut bir taban
+sınıftır; gerçek tavla motoru bağlanınca tek bir alt sınıf yazılır:
+
+```csharp
+public sealed class RealEngineConformanceTests : GameRulesConformanceTests
+{
+	protected override IGameRules CreateRules() => new RealGameRules();
+	protected override IBotBrain CreateBot() => new RealBotBrain();
+}
+```
 
 ---
 

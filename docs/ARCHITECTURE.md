@@ -598,8 +598,10 @@ registry'miz kullanılır (ADR-027).
   bot gecikmesi, hata kodları. (Aşama 1'de `System.Diagnostics.Metrics` ile.)
 - **Zarif kapanış**: `HostOptions.ShutdownTimeout=30s`; aktif maçlar kaydedilir.
 - **Çökme sonrası**: `sc.exe failure` ile 5s/10s/30s aralıklarla yeniden başlatma.
-- **Yedekleme**: `scripts/backup.ps1` → `Backgammon.Server.exe --backup <path>` →
-  `VACUUM INTO`; WAL checkpoint. Geri yükleme adımları `RUNBOOK.md`'de.
+- **Yedekleme**: `scripts/backup/Backup-All.ps1` (görev `BG-Backup-All`, her gün 03:45) →
+  SQL `BACKUP … WITH CHECKSUM`, MailEnable/IIS/DNS kopyası ve oyun DB'si için `VACUUM INTO`;
+  tek set `C:\Backups\Current`, staging + atomik yer değiştirme, SHA256 manifest.
+  Geri yükleme/doğrulama: `Restore-All.ps1 -Set <yol> -Verify`. Ayrıntı `RUNBOOK.md` §6.
 
 ## 15. Aşama 2 — sosyal özellikler (uygulandı)
 
@@ -623,9 +625,49 @@ Aşama 1 mimarisi aşağıdakileri **kırmadan** karşıladı; hepsi sunucu tara
 `IBackgammonHub` sözleşmesi. Sohbet ve sosyal çağrılar ayrı hub'larda olduğu için
 reddedilen bir sohbet mesajı canlı maçı hiçbir şekilde etkilemez (ADR-027).
 
-**Bilinçli erteleme:** `Backgammon.Client` (UI'dan bağımsız istemci kütüphanesi) Aşama 2
-hub'larını **henüz sarmalamıyor**; sözleşmeler hazır, istemci sarmalayıcıları Unity
-entegrasyonuyla birlikte ele alınacak. Bu, sunucu tarafını kilitlemez.
+## 15.1 Aşama 3 — istemci sarmalayıcıları, uyum testi ve canlı dağıtım
+
+Aşama 2 hub'ları artık `Backgammon.Client` içinde de sarmalanmış durumda; Unity tarafı
+MagicOnion API'sini doğrudan görmek zorunda değil.
+
+| Bileşen | Sorumluluk |
+| --- | --- |
+| `ClientSession` | Değişmez `(GrpcChannel, AccessToken, PlayerDto)` üçlüsü; `CreateCallOptions()` her çağrıya `authorization: Bearer <token>` ekler |
+| `GameErrorTranslator` | `RpcException` → `GameErrorException`; `"<kod>|<mesaj>"` tel formatını tek yerde çözer, trailer'lara ve `ExtractMessagePart`'a düşer, bilinmeyen kodda `InternalError` |
+| `Stage2HubClient<THub, TReceiver>` | Dört sarmalayıcının ortak tabanı: `ConnectAsync`/`DisconnectAsync`, `CallAsync`, `Dispatch`, `IsConnected`, `Session`; `protected internal abstract TReceiver CreateReceiver()` test dikişi |
+| `ChatClient` | `IChatHub` sarmalayıcısı; `MessageReceived`, `MessageHidden`, `MembersChanged` olayları, 7 hub metodu |
+| `SocialClient` | `ISocialHub` sarmalayıcısı; 4 olay, 11 hub metodu |
+| `SpectatorClient` | `ISpectatorHub` sarmalayıcısı; `SpectatorEvent`, `MatchEnded`, `SpectatorCountChanged` |
+| `LeaderboardClient` | `ILeaderboardHub` sarmalayıcısı; `GetLeaderboardAsync`, `GetActiveSeasonAsync` |
+| `Stage2Clients` | Dördünü bir arada tutan paket; `SessionEstablished`'a abone olur, yeniden bağlanmada tekrar bağlanır, hub bazında hatayı izole eder. `WhenAttached` bir `Task` **özelliğidir** |
+
+**Uyum testi (motor sertifikasyonu).** `tests/Backgammon.Tests/RulesConformanceTests.cs`
+`GameRulesConformanceTests` adlı **soyut** bir taban sınıf içinde 30 test barındırır
+(determinizm, sürüm ilerlemesi, geçersiz hamle reddi, zar tüketimi, maç bitişi, bot
+hamlesinin kurala uygunluğu, statik durum yokluğu). Gerçek tavla motoru bağlanırken
+**tek bir alt sınıf** yazılır:
+
+```csharp
+public sealed class RealEngineConformanceTests : GameRulesConformanceTests
+{
+	protected override IGameRules CreateRules() => new RealGameRules();
+	protected override IBotBrain CreateBot() => new RealBotBrain();
+}
+```
+
+Bu, "kural kodu tek kopya" ilkesinin test tarafındaki karşılığıdır: motor değişse de
+sertifikasyon paketi aynı kalır.
+
+**Taşıma teşhisi.** `Infrastructure/TransportDiagnostics.cs` her **bağlantı** için bir kez
+`http=`, `tls=`, `cipher=` alanlarını loglar (`Connection.Id` ile tekilleştirilir, 4096
+kayıtla sınırlı). Canlıda gRPC'nin gerçekten HTTP/2 + TLS üzerinden gittiğinin sürekli
+kanıtıdır; `RUNBOOK.md` §2.6.1 ve §13.8'deki kanıtlar bu satırdan alınmıştır.
+
+**Canlı dağıtım.** `BackgammonServer` Windows Service (Automatic/Delayed, LocalSystem,
+`sc.exe failure` 5s/15s/60s), `C:\BackgammonServer`, `game.koseli.com.tr:5002` (TLS/HTTP2),
+`localhost:5003` (health, yalnızca loopback). Sırlar **makine ortam değişkeni** olarak
+tutulur (`Auth__SigningKey`, `Auth__DeviceIdPepper`), `appsettings.Production.json` içinde
+`Auth` bölümü **yoktur**. Ayrıntı: `RUNBOOK.md` §13, `DECISIONS.md` ADR-037.
 
 ## 16. Riskler ve açık sorular
 
@@ -651,7 +693,8 @@ entegrasyonuyla birlikte ele alınacak. Bu, sunucu tarafını kilitlemez.
 | R18 | **`ChatGroupRegistry` ve `SpectatorGroupRegistry` süreç içi** | Ölçek-out'ta üyeler bölünür | Tek örnek mimarisi; ölçek-out gerekirse Redis backplane. `DECISIONS.md` ADR-027 |
 | R19 | **Seyirci gecikmesi `Task.Delay` ile bellekte** | Sunucu yeniden başlarsa bekleyen gecikmeli olaylar kaybolur | Kabul edildi: seyirci akışı en iyi çaba; yeniden bağlanan seyirci `JoinAsync` ile taze snapshot alır |
 | R20 | ~~**`IContentFilter` yer tutucu**~~ → **kapatıldı** | `ProfanityContentFilter` üretimde (ADR-036); `Placeholder` yalnızca testlerde | Normalizasyon tabanlı eşleştirme + beyaz liste + `Chat:Filter:AdditionalTerms` (RUNBOOK §12.7). Terim listesi her mağaza başvurusu öncesi gözden geçirilmeli |
-| R21 | **`Backgammon.Client` Aşama 2 hub'larını sarmalamıyor** | Unity tarafı hazır değil | Sözleşmeler sabit; istemci sarmalayıcıları Unity entegrasyon adımında eklenecek. Sunucu tarafı bloke değil |
+| R21 | ~~**`Backgammon.Client` Aşama 2 hub'larını sarmalamıyor**~~ → **ÇÖZÜLDÜ (2026-11-16)**: `ChatClient`, `SocialClient`, `SpectatorClient`, `LeaderboardClient` ve `Stage2Clients` paketi eklendi; 24 sarmalayıcı testi yeşil | Yok | `ARCHITECTURE.md` §15.1, `UNITY_INTEGRATION.md` §7 |
+| R22 | **`TransportDiagnostics` bağlantı başına tek satır loglar**; 4096 kayıtla sınırlı | Uzun süreli yoğun trafikte teşhis kaydı düşebilir (yalnızca log, işlev kaybı yok) | Kabul edildi: teşhis amaçlı, `Information` seviyesinde; gürültü olursa `appsettings.Production.json` içinde `Backgammon.Server.Infrastructure.TransportDiagnostics` kategorisi `Warning`'e çekilir |
 
 ## 17. Kaynaklar
 

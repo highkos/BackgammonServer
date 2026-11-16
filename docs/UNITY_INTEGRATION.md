@@ -19,23 +19,51 @@ Hedef: Unity 2022.3 LTS veya üzeri, Android (IL2CPP, arm64 + armv7), Google Pla
 çevrilmez, ikinci kopya tutulmaz. Sunucu `Backgammon.Rules`'u proje referansıyla
 kullanır; Unity aynı kaynaktan derlenmiş DLL'i kullanır.
 
-### 1.1 Aşama 2 hub'ları (sözleşmeler hazır, istemci sarmalayıcısı yok)
+### 1.1 Aşama 2 hub'ları — istemci sarmalayıcıları hazır
 
-`Backgammon.Contracts.dll` içinde Aşama 2 hub'ları **zaten var**; Unity tarafında
-bunları doğrudan `StreamingHubClient.ConnectAsync<THub, TReceiver>` ile
-bağlayabilirsiniz:
+`Backgammon.Client.dll` Aşama 2 hub'larını **sarmalar**; Unity tarafında MagicOnion
+API'sini doğrudan görmeniz gerekmez.
 
-| Hub | Receiver | Not |
-| --- | --- | --- |
-| `IChatHub` | `IChatHubReceiver` | `HelloAsync` → `AcceptTermsAsync` (gerekliyse) → `SendMessageAsync` |
-| `ISocialHub` | `ISocialHubReceiver` | Arkadaş/engel/şikâyet; `AcceptTermsAsync` burada |
-| `ISpectatorHub` | `ISpectatorHubReceiver` | Salt-okunur; olaylar `Spectator:BroadcastDelayMs` gecikmeli |
-| `ILeaderboardHub` | `ILeaderboardHubReceiver` | Boş receiver; yoklanabilir |
+| Hub | Receiver | Sarmalayıcı | Not |
+| --- | --- | --- | --- |
+| `IChatHub` | `IChatHubReceiver` | `ChatClient` | `HelloAsync` → `AcceptTermsAsync` (gerekliyse) → `SendMessageAsync` |
+| `ISocialHub` | `ISocialHubReceiver` | `SocialClient` | Arkadaş/engel/şikâyet; `AcceptTermsAsync` burada |
+| `ISpectatorHub` | `ISpectatorHubReceiver` | `SpectatorClient` | Salt-okunur; olaylar `Spectator:BroadcastDelayMs` gecikmeli |
+| `ILeaderboardHub` | `ILeaderboardHubReceiver` | `LeaderboardClient` | Boş receiver; yoklanabilir |
 
-`Backgammon.Client.dll` bugün **yalnızca** `IBackgammonHub` akışını sarmalar.
-Aşama 2 hub'ları için istemci sarmalayıcıları henüz yok; Unity tarafında ya
-doğrudan MagicOnion istemcisini kullanın ya da sarmalayıcılar eklenene kadar
-bekleyin. Bu bir sözleşme değişikliği gerektirmez.
+Hepsi `Stage2HubClient<THub, TReceiver>` tabanından türer ve `Stage2Clients` paketiyle
+birlikte kullanılır:
+
+```csharp
+// BackgammonClient oturumu kurduğunda Stage2Clients otomatik bağlanır.
+await using var stage2 = new Stage2Clients(client);
+
+// WhenAttached bir Task ÖZELLİĞİDİR (metot değil).
+await stage2.WhenAttached.WaitAsync(TimeSpan.FromSeconds(10));
+
+stage2.Chat.MessageReceived += m => dispatcher.Post(() => ui.AddMessage(m));
+stage2.Social.FriendRequestReceived += r => dispatcher.Post(() => ui.ShowRequest(r));
+stage2.Spectator.SpectatorEvent += e => dispatcher.Post(() => ui.ApplySpectatorEvent(e));
+
+await stage2.Chat.SendMessageAsync(new SendMessageRequest
+{
+	ChannelId = "room:tr-general",
+	Content = "selam",
+	ClientMessageId = Guid.NewGuid().ToString("N"),
+});
+```
+
+**Davranış sözleşmesi:**
+
+- `Stage2Clients` `BackgammonClient.SessionEstablished` olayına abone olur; oturum
+  kurulunca dört hub'ı **en iyi çaba** ile bağlar. Bir hub bağlanamazsa diğerleri
+  çalışmaya devam eder ve hata `Stage2Clients` üzerinden loglanır.
+- Yeniden bağlanmada (`BackgammonClient` otomatik yeniden bağlanır) hub'lar
+  **kendiliğinden** yeniden bağlanır; uygulama kodu bir şey yapmak zorunda değildir.
+- Tüm hatalar `GameErrorException` olarak gelir (`ErrorCode` + kullanıcıya
+  gösterilebilir `Message`). `GameErrorTranslator` `"<kod>|<mesaj>"` tel formatını
+  tek yerde çözer; bilinmeyen kodda `ErrorCode.InternalError` döner.
+- `Stage2Clients` yalnızca `IAsyncDisposable` uygular → `await using` kullanın.
 
 **AOT notu:** Yeni DTO'lar (`ChatMessageDto`, `FriendRequestDto`, `SpectatorEventDto`,
 `LeaderboardDto`, …) MessagePack `[MessagePackObject]` ile işaretlidir; §4'teki
@@ -288,20 +316,64 @@ Unity API'lerine yalnızca ana iş parçacığında dokunulur.
 
 ### 5.2 Oyunla bağlantı noktası
 
+`Backgammon.Client` oyunu **tanımaz**; yalnızca şu arayüzü çağırır:
+
 ```csharp
 public interface IOnlineGame
 {
-	void OnMatchFound(MatchFoundNotification n);
-	void OnStateUpdated(MatchSnapshotDto snapshot);
-	void OnTurnStarted(TurnStartedNotification n);
-	void OnMatchEnded(MatchEndedNotification n);
-	void OnOpponentConnectionChanged(OpponentConnectionNotification n);
-	void OnQuickChat(QuickChatNotification n);
-	void OnError(ErrorNotification n);
+	void OnConnectionStateChanged(ConnectionState state);
+	void OnMatchmakingUpdate(MatchmakingTicketDto ticket);
+	void OnMatchStarted(MatchSnapshotDto snapshot);
+	void OnMatchEvent(MatchEventDto matchEvent, MatchSnapshotDto snapshot);
+	void OnQuickChat(QuickChatMessageDto message);
+	void OnError(ErrorInfo error);
 }
 ```
 
-Mevcut tavla oyunu bu arayüzü uygular; `Backgammon.Client` oyunu tanımaz.
+Mevcut tavla oyunu bu arayüzü uygular. **Dikkat:** `OnMatchEvent`'e verilen
+`MatchSnapshotDto` **canlı ve değişkendir**; olay işleyicisi döndükten sonra
+mutasyona uğrayabilir. Saklamanız gereken skaler değerleri hemen kopyalayın.
+
+### 5.3 Kural motoru adaptör noktası
+
+`Backgammon.Rules.dll` Unity'de **sunucudakiyle aynı** derlemedir. Gerçek tavla
+motorunuz ve bot yapay zekânız bu iki arayüze **adaptörle** bağlanır — çeviri
+veya ikinci kopya **yoktur**:
+
+| Arayüz | Dosya | Amaç |
+| --- | --- | --- |
+| `IGameRules` | `src/Backgammon.Rules/IGameRules.cs` | Başlangıç durumu, geçerli hamleler, hamle uygulama, maç bitişi/kazanan |
+| `IBotBrain` | `src/Backgammon.Rules/IBotBrain.cs` | Durum + zar + kural → hamle |
+| `IContentFilter` | `src/Backgammon.Rules/Social/IContentFilter.cs` | Küfür filtresi (istemci de aynı sonucu üretmeli) |
+
+```csharp
+// Backgammon.Rules/Adapters/MyEngineGameRules.cs
+public sealed class MyEngineGameRules : IGameRules
+{
+	private readonly MyBackgammonEngine _engine;   // mevcut motorunuz
+
+	public GameStateDto CreateInitialState(...) => _engine.ToDto(...);
+	public IReadOnlyList<MoveDto> GetLegalMoves(...) => _engine.LegalMoves(...);
+	public TurnValidationResult ValidateTurn(...) => _engine.Validate(...);
+	public GameStateDto ApplyTurn(...) => _engine.Apply(...);
+	public MatchOutcome EvaluateMatch(...) => _engine.Evaluate(...);
+}
+```
+
+**Sertifikasyon.** Gerçek motor bağlanınca `tests/Backgammon.Tests/RulesConformanceTests.cs`
+içindeki soyut `GameRulesConformanceTests` tabanından **tek bir alt sınıf** türetin;
+30 testlik uyum paketi motorunuzu doğrular:
+
+```csharp
+public sealed class RealEngineConformanceTests : GameRulesConformanceTests
+{
+	protected override IGameRules CreateRules() => new MyEngineGameRules();
+	protected override IBotBrain CreateBot() => new MyBotBrain();
+}
+```
+
+Aynı paket Unity tarafında da çalıştırılabilir (EditMode testleri), böylece
+sunucu ve istemcinin **aynı** kural sonucunu ürettiği kanıtlanır.
 
 ---
 
