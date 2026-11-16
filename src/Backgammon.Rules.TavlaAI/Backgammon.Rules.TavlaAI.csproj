@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+	Adapter that plugs the real TavlaAI backgammon engine (Backgammon.Core) into the
+	Backgammon.Rules contracts. This is the ONLY place where the two assemblies meet:
+	Backgammon.Rules never references the engine and the engine never references
+	Backgammon.Rules, so neither side gains a dependency on the other.
+
+	The engine lives outside this repository. When it is not present the project still
+	compiles (TAVLAI_ENGINE is not defined) and TavlaAiRulesProvider reports itself as
+	unavailable, so `dotnet build Backgammon.slnx` works on any machine.
+  -->
+  <PropertyGroup>
+	<TargetFramework>netstandard2.1</TargetFramework>
+	<RootNamespace>Backgammon.Rules.TavlaAI</RootNamespace>
+	<AssemblyName>Backgammon.Rules.TavlaAI</AssemblyName>
+	<GenerateDocumentationFile>true</GenerateDocumentationFile>
+	<IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(TavlaAIEngineAvailable)' == 'true'">
+	<DefineConstants>$(DefineConstants);TAVLAI_ENGINE</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup>
+	<ProjectReference Include="..\Backgammon.Rules\Backgammon.Rules.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TavlaAIEngineAvailable)' == 'true'">
+	<ProjectReference Include="$(TavlaAIEngineProject)" />
+  </ItemGroup>
+
+  <!--
+	Everything that touches Backgammon.Core is dropped when the engine is missing, so the
+	project still compiles into a stub that only exposes TavlaAiRulesProvider.
+  -->
+  <ItemGroup Condition="'$(TavlaAIEngineAvailable)' != 'true'">
+	<Compile Remove="TavlaAiBoardMapper.cs" />
+	<Compile Remove="TavlaAiGameRules.cs" />
+	<Compile Remove="TavlaAiBotBrain.cs" />
+	<Compile Remove="ITavlaAiPositionScorer.cs" />
+	<Compile Remove="HeuristicPositionScorer.cs" />
+  </ItemGroup>
+
+</Project>

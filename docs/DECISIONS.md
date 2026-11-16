@@ -1186,3 +1186,90 @@ paylaşımlı canlı makinede kabul edilen bir ödünleşimdir. `TransportDiagno
 gürültü yaparsa kategori `Warning`'e çekilir (R22).
 
 ---
+
+---
+
+## ADR-038 — TavlaAI motoru adaptörü, `Rules:Provider` anahtarı ve Unity çift mod
+
+**Tarih:** 2026-11-16
+**Durum:** Kabul edildi
+
+**Bağlam.** Kullanıcının kendi tavla motoru (`F:\Projects\VijualStudioski\TavlaAI_Project`,
+`Backgammon.Core` + `Backgammon.UI`) henüz tamamlanmadı ama sunucunun artık gerçek
+kurallarla çalışması gerekiyor. Aynı zamanda Unity projesi (`F:\Projects\Unity\Tavla3D`)
+mevcut çevrimdışı oyunu koruyarak çevrimiçi mod kazanmalı. "Kural kodu tek kopya, saf C#"
+ilkesi (ADR-004) her iki tarafta da bozulmamalı.
+
+**Karar.**
+
+1. **Adaptör ayrı bir projedir.** `src/Backgammon.Rules.TavlaAI` (`netstandard2.1`)
+   `Backgammon.Rules`'a proje referansı verir ve `Backgammon.Core`'a referans verir.
+   `Backgammon.Rules` motoru **tanımaz**, motor `Backgammon.Rules`'u **tanımaz**; iki
+   derleme yalnızca bu tek projede buluşur. Böylece `Backgammon.Rules` içindeki
+   `IGameRules`/`IBotBrain`/`IContentFilter` sözleşmeleri saf kalır.
+2. **Motor yoksa çözüm yine derlenir.** `Directory.Build.props` içindeki
+   `TavlaAIEngineProject` (varsayılan `..\TavlaAI_Project\Backgammon.Core\Backgammon.Core.csproj`,
+   `-p:` veya `TAVLAI_ENGINE_PROJECT` ile geçersiz kılınabilir) ve `TavlaAIEngineAvailable`
+   özellikleri, motor bulunamadığında `TAVLAI_ENGINE` sabitini tanımlamaz ve motoru
+   kullanan 5 dosyayı derlemeden çıkarır. Proje, yalnızca `TavlaAiRulesProvider`'ı
+   (kendini "kullanılamaz" ilan eden) bırakan bir iskelete dönüşür.
+3. **Sağlayıcı seçimi yapılandırmadır.** `Rules:Provider` = `Placeholder` (geliştirme
+   varsayılanı) veya `TavlaAI` (üretim). `Program.cs` içindeki `ValidateRules(app)`
+   açılışta çözer ve loglar; bilinmeyen veya kullanılamayan sağlayıcı
+   `InvalidOperationException` ile **açılışı durdurur** (ADR-036'daki içerik filtresi
+   deseninin aynısı).
+4. **Bot, ağırlıklı sezgisel puanlayıcıdır.** `HeuristicPositionScorer`
+   (`heuristic-pip-v1`) pip sayısı, blot cezası, rakip blot ödülü, toplanan pul ağırlığı
+   ve bar cezasıyla konum puanlar. Eğitilmiş ONNX ağı hazır olduğunda **yalnızca**
+   `ITavlaAiPositionScorer` uygulaması yazılır; adaptörün geri kalanı değişmez.
+5. **Unity çift modludur.** `GameMode.Local` mevcut çevrimdışı oyunu (yerel zar, yerel
+   yapay zeka) aynen korur; `GameMode.Online` sunucunun yetkili olduğu moddur. Çevrimiçi
+   modda yerel zar/kup/yapay zeka döngüsü kapatılır, tahta yalnızca
+   `GameBootstrap.ApplyOnlineState` ile sunucu snapshot'ından güncellenir.
+6. **Unity taşıması `YetAnotherHttpHandler` + kaynak üreticidir.** `ClientOptions.HttpHandlerFactory`
+   dikişi (Aşama 4'te eklendi) Unity'nin `YetAnotherHttpHandler { Http2Only = true }`
+   örneğini enjekte etmesini sağlar; `Backgammon.Client` Unity'ye özel tip görmez.
+   IL2CPP için `[MagicOnionClientGeneration]` kaynak üreticisi zorunludur.
+
+**Gerekçe.**
+
+- Adaptörün ayrı proje olması, "tek kopya" ilkesini *derleme düzeyinde* kanıtlanabilir
+  kılar: `dotnet list src\Backgammon.Rules package` çıktısı boştur ve
+  `Backgammon.Rules.csproj` yalnızca `Backgammon.Contracts`'a referans verir.
+- `TAVLAI_ENGINE` kapısı, motor deposu olmayan bir CI makinesinde veya yeni bir
+  geliştirici makinesinde `dotnet build Backgammon.slnx`'in çalışmaya devam etmesini
+  sağlar; üretimde `Rules:Provider=TavlaAI` yanlışlıkla iskelete düşerse açılış durur.
+- `Rules:Provider` anahtarı, motorun henüz tamamlanmamış olmasına rağmen canlıya
+  çıkmayı mümkün kılar: aynı ikili, yapılandırma değişikliğiyle iki farklı kural
+  kümesi çalıştırabilir.
+- Çift mod, kullanıcının açık talebidir: mevcut çevrimdışı oyun bozulmadan çevrimiçi
+  mod eklenir.
+
+**Sonuç / ölçüm (2026-11-16).**
+
+- `dotnet build Backgammon.slnx` → 0 uyarı, 0 hata. `dotnet test` → **315/315 geçti**.
+- Uyum paketi: `TavlaAiRulesConformanceTests : GameRulesConformanceTests` (30 test) +
+  `TavlaAiAdapterTests` (15) + `RulesProviderIntegrationTests` (2) + `ClientTransportTests` (3).
+- Unity: `TavlaAI.Online.dll` ve `TavlaAI.Online.Tests.EditMode.dll` derlendi;
+  EditMode testleri **20/20 geçti** (13'ü `OnlineBoardAdapterTests`).
+- Canlı sunucu yeni ikiliyle yeniden dağıtıldı. Açılış logu:
+  `Game rules 'tavlaai-v1' active (provider TavlaAI).` ve
+  `Bot brain 'tavlaai-heuristic-pip-v1' active (provider TavlaAI).`
+- Canlı uçtan uca sonda (`https://game.koseli.com.tr:5002`): misafir girişi (protokol 2),
+  kuyruk → 10,5 s sonra bot eşleşmesi, **30 turun tamamı gerçek motor tarafından kabul
+  edildi** (bar girişi `-1->22`, toplama `5->0`, çift zar 4 adım dahil), hata yok.
+  Taşıma kanıtı: `http=HTTP/2 tls=Tls12 cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`.
+
+**Bedeli / riski.**
+
+- Motor henüz tamamlanmadı; adaptör `BackgammonEngine`'in **var olan** API'sine bağlıdır
+  (`LegalMoveGenerator`, `AfterStateList`, `MoveSequence`). Motor API'si kırıcı biçimde
+  değişirse adaptör de güncellenmelidir — bu tek dosya kümesidir, kural kodu değil.
+- Bot sezgiseldir; güçlü değildir. Eğitilmiş ağ bağlanana kadar bot maçları
+  derecelendirmesizdir (ADR-012) ve bu yüzden sıralamayı bozmaz.
+- Unity projesi **sürüm kontrolünde değildir**; Unity tarafındaki değişiklikler git ile
+  izlenemez. `scripts/unity/Sync-UnityPlugins.ps1` yeniden üretilebilirliği sağlar ama
+  Unity sahne/prefab değişiklikleri için sürüm kontrolü önerilir (R23).
+- `Assets/packages.config` NuGetForUnity CLI ile restore edilir; Unity Editor'de
+  `NuGet > Restore Packages` de aynı sonucu verir. Bağımlılık listesi **tam kapanış**
+  olarak elle tutulur çünkü CLI transitif çözümleme yapmaz (R24).

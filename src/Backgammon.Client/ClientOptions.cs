@@ -41,8 +41,18 @@ namespace Backgammon.Client
         public TimeSpan HeartbeatTimeout { get; set; } = TimeSpan.FromSeconds(60);
 
         /// <summary>
+        /// Optional factory that supplies the HTTP handler used for the gRPC channel.
+        /// Unity must set this to a factory returning <c>YetAnotherHttpHandler</c> with
+        /// <c>Http2Only = true</c>, because the default <see cref="HttpClientHandler"/>
+        /// cannot speak HTTP/2 on IL2CPP. When <c>null</c> a plain
+        /// <see cref="HttpClientHandler"/> is used.
+        /// </summary>
+        public Func<HttpMessageHandler>? HttpHandlerFactory { get; set; }
+
+        /// <summary>
         /// Optional hook to customise the HTTP handler, e.g. to trust a development
-        /// certificate. Never disable validation in production.
+        /// certificate. Never disable validation in production. Runs after
+        /// <see cref="HttpHandlerFactory"/> produced the handler.
         /// </summary>
         public Action<HttpMessageHandler>? ConfigureHttpHandler { get; set; }
 

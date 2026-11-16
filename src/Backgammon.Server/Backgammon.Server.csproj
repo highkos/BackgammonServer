@@ -13,6 +13,7 @@
   <ItemGroup>
 	<ProjectReference Include="..\Backgammon.Contracts\Backgammon.Contracts.csproj" />
 	<ProjectReference Include="..\Backgammon.Rules\Backgammon.Rules.csproj" />
+	<ProjectReference Include="..\Backgammon.Rules.TavlaAI\Backgammon.Rules.TavlaAI.csproj" />
   </ItemGroup>
 
   <ItemGroup>

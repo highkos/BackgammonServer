@@ -20,4 +20,18 @@
 		 consumes, but not for every DTO property. Missing docs must not fail the build. -->
 	<NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
+
+  <!--
+	Location of the real backgammon engine (TavlaAI). It lives outside this repository,
+	so the path is a property rather than a hard-coded reference: override it with
+	`dotnet build -p:TavlaAIEngineProject=<path>` or the TAVLAI_ENGINE_PROJECT
+	environment variable. When the file is missing, Backgammon.Rules.TavlaAI still
+	compiles but reports itself as unavailable, so the solution builds on any machine.
+  -->
+  <PropertyGroup>
+	<TavlaAIEngineProject Condition="'$(TavlaAIEngineProject)' == '' AND '$(TAVLAI_ENGINE_PROJECT)' != ''">$(TAVLAI_ENGINE_PROJECT)</TavlaAIEngineProject>
+	<TavlaAIEngineProject Condition="'$(TavlaAIEngineProject)' == ''">$(MSBuildThisFileDirectory)..\TavlaAI_Project\Backgammon.Core\Backgammon.Core.csproj</TavlaAIEngineProject>
+	<TavlaAIEngineAvailable Condition="Exists('$(TavlaAIEngineProject)')">true</TavlaAIEngineAvailable>
+	<TavlaAIEngineAvailable Condition="'$(TavlaAIEngineAvailable)' == ''">false</TavlaAIEngineAvailable>
+  </PropertyGroup>
 </Project>

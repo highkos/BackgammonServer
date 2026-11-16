@@ -10,9 +10,15 @@
 	<IsTestProject>true</IsTestProject>
   </PropertyGroup>
 
+  <!-- The TavlaAI conformance suite only exists when the engine was available at build time. -->
+  <PropertyGroup Condition="'$(TavlaAIEngineAvailable)' == 'true'">
+	<DefineConstants>$(DefineConstants);TAVLAI_ENGINE</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
 	<ProjectReference Include="..\..\src\Backgammon.Contracts\Backgammon.Contracts.csproj" />
 	<ProjectReference Include="..\..\src\Backgammon.Rules\Backgammon.Rules.csproj" />
+	<ProjectReference Include="..\..\src\Backgammon.Rules.TavlaAI\Backgammon.Rules.TavlaAI.csproj" />
 	<ProjectReference Include="..\..\src\Backgammon.Client\Backgammon.Client.csproj" />
 	<ProjectReference Include="..\..\src\Backgammon.Server\Backgammon.Server.csproj" />
 	<!-- Integration tests drive the real server through the shared scenario harness. -->

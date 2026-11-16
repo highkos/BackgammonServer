@@ -658,7 +658,9 @@ namespace Backgammon.Client
 
         private GrpcChannel CreateChannel()
         {
-            HttpMessageHandler handler = new HttpClientHandler();
+            HttpMessageHandler handler = _options.HttpHandlerFactory is not null
+                ? _options.HttpHandlerFactory()
+                : new HttpClientHandler();
             _options.ConfigureHttpHandler?.Invoke(handler);
 
             var channel = GrpcChannel.ForAddress(_options.ServerAddress, new GrpcChannelOptions

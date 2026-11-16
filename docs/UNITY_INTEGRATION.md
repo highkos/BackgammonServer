@@ -131,24 +131,96 @@ Artı: sürümleme, bağımlılık yönetimi. Eksi: ilk kurulum daha uzun.
 
 ### 3.1 NuGetForUnity
 
-1. `https://github.com/GlitchEnzo/NuGetForUnity/releases` → `.unitypackage` indir.
-2. `Assets → Import Package → Custom Package`.
-3. `NuGet → Manage NuGet Packages` menüsü açılır.
+**Tercih edilen yol (UPM, sürüm sabitli):** `Packages/manifest.json` içine
+`com.github-glitchenzo.nugetforunity` satırını ekleyin (§3.2.1). Unity paketi
+kendisi indirir.
+
+**Alternatif:** `https://github.com/GlitchEnzo/NuGetForUnity/releases` → `.unitypackage`
+indirip `Assets → Import Package → Custom Package`.
+
+**Restore — iki yol:**
+
+```powershell
+# A) komut satırı (CI / betik) — Unity kapalıyken
+dotnet tool install --global NuGetForUnity.Cli
+nugetforunity restore F:\Projects\Unity\Tavla3D
+```
+
+```
+B) Unity Editor:  NuGet > Restore Packages
+```
+
+> CLI **transitif bağımlılıkları çözmez**; `Assets/packages.config` bu yüzden tam
+> kapanış olarak tutulur (§3.2).
 
 ### 3.2 Gerekli NuGet paketleri
+
+Unity'de `Assets/packages.config` **tek doğru kaynaktır**; NuGetForUnity CLI veya
+Editor menüsü (`NuGet > Restore Packages`) bu dosyayı okur.
+
+> **Önemli:** `nugetforunity` **komut satırı** aracı transitif bağımlılıkları
+> çözmez (yalnızca Editor çözer). Bu yüzden `packages.config` **tam kapanış**
+> olarak tutulur. Kapanışı yeniden üretmek için:
+
+```powershell
+# geçici bir netstandard2.1 projesinde
+dotnet list package --include-transitive
+```
+
+Doğrulanmış liste (2026-11-16, MagicOnion 7.11.0):
 
 | Paket | Sürüm | Neden |
 | --- | --- | --- |
 | `MagicOnion.Client` | 7.11.0 | Hub istemcisi |
-| `MagicOnion.Abstractions` | 7.11.0 | Arayüzler, `IStreamingHub` |
-| `MessagePack` | 3.1.12 | Serileştirme (güvenlik pin'i) |
-| `Grpc.Net.Client` | 2.57.0+ | gRPC taşıma |
-| `Grpc.Core.Api` | 2.57.0+ | gRPC API |
-| `YetAnotherHttpHandler` | güncel | Unity'de HTTP/2 taşıması |
+| `MagicOnion.Abstractions` | 7.11.0 | `IStreamingHub`, filtreler |
+| `MagicOnion.Shared` | 7.11.0 | Ortak yardımcılar |
+| `MagicOnion.Serialization.MessagePack` | 7.11.0 | Tel serileştirme |
+| `MessagePack` | **3.1.12** | Serileştirme — güvenlik pin'i (GHSA-qhrr-8q5h-9q3h) |
+| `MessagePack.Annotations` | 3.1.12 | `[MessagePackObject]` |
+| `Grpc.Net.Client` | 2.57.0 | gRPC taşıma |
+| `Grpc.Net.Common` | 2.57.0 | gRPC ortak |
+| `Grpc.Core.Api` | 2.57.0 | gRPC API |
+| `System.IO.Pipelines` | 8.0.0 | `YetAnotherHttpHandler` çalışma zamanı bağımlılığı |
+| `Microsoft.NET.StringTools` | 17.11.4 | `MessagePack` çalışma zamanı bağımlılığı — **eksikse `MessagePack.dll` yüklenmez** |
+| `Microsoft.Bcl.AsyncInterfaces` | 8.0.0 | `IAsyncEnumerable` |
+| `Microsoft.Bcl.TimeProvider` | 8.0.1 | `TimeProvider` (netstandard2.1) |
+| `Microsoft.Extensions.Logging.Abstractions` | 6.0.0 | `Grpc.Net.Client` bağımlılığı |
+| `System.Collections.Immutable` | 8.0.0 | `Grpc.Net.Client` bağımlılığı |
+| `System.Diagnostics.DiagnosticSource` | 8.0.0 | `Grpc.Net.Client` bağımlılığı |
+| `System.Threading.Channels` | 8.0.0 | MagicOnion kanal aktörleri |
+
+**Bilinçli olarak listelenmeyenler** (Unity'nin netstandard2.1 profili zaten
+sağlıyor; ikinci kopya "multiple precompiled assemblies" hatası verir):
+`System.Buffers`, `System.Memory`, `System.Numerics.Vectors`,
+`System.Runtime.CompilerServices.Unsafe`, `System.Threading.Tasks.Extensions`.
 
 > **Sürüm uyumu:** `Directory.Packages.props` ile aynı sürümleri kullanın.
 > MessagePack 3.1.12 zorunlu (GHSA-qhrr-8q5h-9q3h).
 
+### 3.2.1 Doğrulanmış UPM paketleri
+
+`Packages/manifest.json` (hepsi Git URL'i, sürüm etiketiyle sabitlenmiş):
+
+```json
+{
+  "dependencies": {
+	"com.cysharp.magiconion.client.unity": "https://github.com/Cysharp/MagicOnion.git?path=src/MagicOnion.Client.Unity/Assets/Scripts/MagicOnion.Client.Unity#7.11.0",
+	"com.cysharp.yetanotherhttphandler": "https://github.com/Cysharp/YetAnotherHttpHandler.git?path=src/YetAnotherHttpHandler#1.10.0",
+	"com.cysharp.unitask": "https://github.com/Cysharp/UniTask.git?path=src/UniTask/Assets/Plugins/UniTask#2.5.11",
+	"com.github-glitchenzo.nugetforunity": "https://github.com/GlitchEnzo/NuGetForUnity.git?path=/src/NuGetForUnity"
+  }
+}
+```
+
+| Paket | Sürüm | Not |
+| --- | --- | --- |
+| `com.cysharp.magiconion.client.unity` | 7.11.0 | `GrpcChannelx`, `GrpcChannelProviderHost`; asmdef adı **`MagicOnion.Unity`** |
+| `com.cysharp.yetanotherhttphandler` | 1.10.0 | HTTP/2 taşıması; `Http2Only = true` |
+| `com.cysharp.unitask` | 2.5.11 | **Zorunlu** — `MagicOnion.Unity.asmdef` buna referans verir |
+| `com.github-glitchenzo.nugetforunity` | 4.5.0 | NuGet paket yöneticisi |
+
+**Unity sürümü:** 2022.3+ veya Unity 6 **6000.0.34f1 ve üzeri** (daha eski Unity 6
+sürümlerinde kaynak üretici hatalı). Bu proje **6000.3.8f1** ile doğrulandı.
 ### 3.3 MagicOnion.Client.Unity (UPM)
 
 `Packages/manifest.json`:
@@ -334,11 +406,12 @@ Mevcut tavla oyunu bu arayüzü uygular. **Dikkat:** `OnMatchEvent`'e verilen
 `MatchSnapshotDto` **canlı ve değişkendir**; olay işleyicisi döndükten sonra
 mutasyona uğrayabilir. Saklamanız gereken skaler değerleri hemen kopyalayın.
 
-### 5.3 Kural motoru adaptör noktası
+### 5.3 Kural motoru adaptör noktası — **uygulandı**
 
 `Backgammon.Rules.dll` Unity'de **sunucudakiyle aynı** derlemedir. Gerçek tavla
-motorunuz ve bot yapay zekânız bu iki arayüze **adaptörle** bağlanır — çeviri
-veya ikinci kopya **yoktur**:
+motoru (`Backgammon.Core`) bu arayüzlere **adaptörle** bağlanmıştır — çeviri
+veya ikinci kopya **yoktur**. Adaptör `src/Backgammon.Rules.TavlaAI` projesindedir
+ve sunucu ile Unity **aynı** `TavlaAiGameRules` / `TavlaAiBotBrain` kodunu kullanır.
 
 | Arayüz | Dosya | Amaç |
 | --- | --- | --- |
@@ -346,36 +419,87 @@ veya ikinci kopya **yoktur**:
 | `IBotBrain` | `src/Backgammon.Rules/IBotBrain.cs` | Durum + zar + kural → hamle |
 | `IContentFilter` | `src/Backgammon.Rules/Social/IContentFilter.cs` | Küfür filtresi (istemci de aynı sonucu üretmeli) |
 
-```csharp
-// Backgammon.Rules/Adapters/MyEngineGameRules.cs
-public sealed class MyEngineGameRules : IGameRules
-{
-	private readonly MyBackgammonEngine _engine;   // mevcut motorunuz
+| Adaptör tipi | Görev |
+| --- | --- |
+| `TavlaAiBoardMapper` | DTO ↔ motor tahtası. **Ayna kuralı:** `dtoIndex = 24 - tavlaPoint`. Bar DTO `-1` ↔ motor `0`/`25`; toplama DTO `24` ↔ motor `25`/`0` |
+| `TavlaAiGameRules` | `IGameRules` — `LegalMoveGenerator` + `BackgammonEngine` |
+| `TavlaAiBotBrain` | `IBotBrain` — `GenerateAfterStates` + puanlayıcı |
+| `ITavlaAiPositionScorer` | Eğitilmiş ONNX ağı için dikiş; bugün `HeuristicPositionScorer` (`heuristic-pip-v1`) |
+| `TavlaAiRulesProvider` | Sunucu fabrikası; `Rules:Provider` = `TavlaAI` |
 
-	public GameStateDto CreateInitialState(...) => _engine.ToDto(...);
-	public IReadOnlyList<MoveDto> GetLegalMoves(...) => _engine.LegalMoves(...);
-	public TurnValidationResult ValidateTurn(...) => _engine.Validate(...);
-	public GameStateDto ApplyTurn(...) => _engine.Apply(...);
-	public MatchOutcome EvaluateMatch(...) => _engine.Evaluate(...);
+**Sertifikasyon.** `tests/Backgammon.Tests/TavlaAiRulesConformanceTests.cs` içindeki
+tek alt sınıf, 30 testlik uyum paketini gerçek motora karşı çalıştırır:
+
+```csharp
+public sealed class TavlaAiRulesConformanceTests : GameRulesConformanceTests
+{
+	protected override IGameRules CreateRules() => new TavlaAiGameRules();
+	protected override IBotBrain CreateBot() => new TavlaAiBotBrain();
 }
 ```
 
-**Sertifikasyon.** Gerçek motor bağlanınca `tests/Backgammon.Tests/RulesConformanceTests.cs`
-içindeki soyut `GameRulesConformanceTests` tabanından **tek bir alt sınıf** türetin;
-30 testlik uyum paketi motorunuzu doğrular:
+**Derlemeleri Unity'ye kopyalama.** Elle kopyalamayın:
 
-```csharp
-public sealed class RealEngineConformanceTests : GameRulesConformanceTests
-{
-	protected override IGameRules CreateRules() => new MyEngineGameRules();
-	protected override IBotBrain CreateBot() => new MyBotBrain();
-}
+```powershell
+pwsh -File scripts/unity/Sync-UnityPlugins.ps1
 ```
 
-Aynı paket Unity tarafında da çalıştırılabilir (EditMode testleri), böylece
-sunucu ve istemcinin **aynı** kural sonucunu ürettiği kanıtlanır.
+Betik `Backgammon.Contracts.dll`, `Backgammon.Rules.dll`,
+`Backgammon.Rules.TavlaAI.dll` ve `Backgammon.Client.dll` dosyalarını
+`Assets/Plugins/Managed` altına kopyalar ve motor deposunun kendi eklenti
+senkron betiğini çağırır. İdempotenttir.
 
----
+### 5.4 Unity çevrimiçi mod — **uygulandı**
+
+Oyun **çift modludur**; mevcut çevrimdışı oyun korunur.
+
+| Mod | Davranış |
+| --- | --- |
+| `GameMode.Local` | Mevcut çevrimdışı oyun: zar, sıra ve yapay zeka tamamen istemcide |
+| `GameMode.Online` | Sunucu yetkili: zar sunucuda atılır, hamle sunucuda doğrulanır, tahta yalnızca sunucu snapshot'ından güncellenir |
+
+**Dosyalar** (`Assets/Backgammon.Online/`, asmdef `TavlaAI.Online`):
+
+| Dosya | Görev |
+| --- | --- |
+| `MagicOnionBootstrap.cs` | `[RuntimeInitializeOnLoadMethod(BeforeSceneLoad)]`; `GrpcChannelProviderHost.Initialize` + `YetAnotherHttpHandler { Http2Only = true }` |
+| `MagicOnionGeneratedClientInitializer.cs` | `[MagicOnionClientGeneration]` — IL2CPP için zorunlu |
+| `UnityDispatcher.cs` | `IDispatcher` → `UnityMainThreadDispatcher.Enqueue` |
+| `OnlineBoardAdapter.cs` | Saf C#: `BoardStateDto`/`MoveDto` ↔ `BackgammonState`/`MoveSequence` (EditMode'da test edilir) |
+| `OnlineGameBridge.cs` | `IOnlineGame` uygulaması; `BackgammonClient` + `Stage2Clients` sahibi, "Çevrimiçi" düğmesi ve durum paneli |
+
+**Akış.**
+
+```
+GameBootstrap.SetGameMode(Online)
+   └─► OnlineGameBridge.ConnectAsync()
+         └─► BackgammonClient.ConnectAsync()  (misafir girişi, JWT)
+               └─► EnqueueAsync()  → bot/insan eşleşmesi
+                     └─► OnMatchStarted(snapshot)
+                           └─► OnlineBoardAdapter.FromSnapshot(...) → BackgammonState
+                                 └─► GameBootstrap.ApplyOnlineState(state)
+                                       └─► GameOrchestrator.LoadState(state)
+                                             └─► BoardView / DiceView / CubeView güncellenir
+
+oyuncu taşı oynatır → BoardInputController.MoveCompleted
+   └─► GameBootstrap.OnlineMoveCommitted(MoveSequence)
+         └─► OnlineBoardAdapter.ToMoves(sequence) → MoveDto[]
+               └─► BackgammonClient.SubmitTurnAsync(moves)
+                     └─► sunucu doğrular (aynı TavlaAiGameRules) → TurnApplied
+```
+
+**Taşıma dikişi.** `ClientOptions.HttpHandlerFactory` Unity'nin
+`YetAnotherHttpHandler` örneğini enjekte etmesini sağlar; `Backgammon.Client`
+Unity'ye özel hiçbir tip görmez. `ConfigureHttpHandler` fabrikadan **sonra** çalışır.
+
+**Çevrimiçi modda kapatılanlar:** yerel zar atma, yerel yapay zeka döngüsü, kup
+teklifi, "Geri al" ve "Yeni oyun" düğmeleri. Tahta girişi yalnızca sıra
+oyuncudayken ve zar sunucudan geldiğinde açılır.
+
+**Doğrulama.** `Assets/Backgammon.Online/Tests/EditMode/OnlineBoardAdapterTests.cs`
+— 13 test: ayna numaralandırma, bar/toplama sayaçları, zar yükleme, tur rengi,
+maç skoru, `MoveSequence` ↔ `MoveDto` gidiş-dönüşü, `Hit` bayrağının konumdan
+türetilmesi. Unity batchmode: **20/20 EditMode testi geçti**.
 
 ## 6. Android kontrol listesi
 
@@ -416,10 +540,15 @@ sunucu ve istemcinin **aynı** kural sonucunu ürettiği kanıtlanır.
 | Bileşen | Sunucu | Unity istemcisi |
 | --- | --- | --- |
 | .NET | 10.0 | .NET Standard 2.1 |
-| C# dili | latest | **9.0** (Unity 2022.3) |
+| C# dili | latest | **9.0** (Unity 2022.3+) |
+| Unity | — | **6000.3.8f1** (doğrulandı; en az 6000.0.34f1) |
 | MagicOnion | 7.11.0 | 7.11.0 |
 | MessagePack | 3.1.12 | 3.1.12 |
-| Protokol sürümü | 1 | 1 |
+| Grpc.Net.Client | 2.85.0 | 2.57.0 (MagicOnion 7.11.0 ile gelir) |
+| YetAnotherHttpHandler | — | 1.10.0 |
+| UniTask | — | 2.5.11 |
+| Protokol sürümü | **2** | **2** (en az 1) |
+| Kural sağlayıcısı | `Rules:Provider` = `TavlaAI` | aynı `TavlaAiGameRules` derlemesi |
 
 > Paylaşılan projelerde C# 9 sınırı **zorunludur**. `file` scoped namespace,
 > `required`, primary constructor kullanılamaz.
@@ -436,3 +565,7 @@ sunucu ve istemcinin **aynı** kural sonucunu ürettiği kanıtlanır.
 | `InvalidOperationException: IL2CPP ...` | Stripping formatter'ı attı | `link.xml` + Stripping Level Low |
 | Bağlantı 90 sn sonra kopuyor | `PoolIdleTimeout` | `Http2KeepAliveInterval` ayarla |
 | `ProtocolVersionMismatch` | Sunucu/istemci sürümü farklı | Contracts DLL'ini güncelle |
+| `Assembly 'MessagePack.dll' will not be loaded ... Unable to resolve reference 'Microsoft.NET.StringTools'` | `Microsoft.NET.StringTools` `packages.config`'te yok | `Microsoft.NET.StringTools` 17.11.4 ekleyip restore edin (§3.2) |
+| `Assembly 'MagicOnion.Unity.dll' will not be loaded ... Reference has errors 'MagicOnion.Client'` | NuGet paketleri restore edilmemiş | `nugetforunity restore <proje>` veya `NuGet > Restore Packages` |
+| `error CS1061: 'GameOrchestrator' does not contain a definition for 'LoadState'` | `Assets/Plugins/Managed/Backgammon.UI.dll` eski | `pwsh -File scripts/unity/Sync-UnityPlugins.ps1` |
+| `Unable to resolve reference 'Microsoft.CodeAnalysis'` (yalnızca uyarı) | Roslyn analyzer'ları Editor'de yüklenemez | Zararsız; derlemeyi etkilemez |

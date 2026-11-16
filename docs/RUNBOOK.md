@@ -17,6 +17,7 @@ Barındırma: **Kestrel, Windows Service olarak**. IIS kullanılmaz.
 11. [Bakım penceresi](#11-bakım-penceresi)
 12. [Oyun sunucusu altyapısı (`game.koseli.com.tr`)](#12-oyun-sunucusu-altyapısı-gamekoselicomtr)
 13. [Canlı dağıtım (Windows Service)](#13-canlı-dağıtım-windows-service)
+14. [Kural sağlayıcısı (`Rules:Provider`)](#14-kural-sağlayıcısı-rulesprovider--i̇şletim)
 
 ---
 
@@ -1614,3 +1615,309 @@ dotnet test tests\Backgammon.Tests\Backgammon.Tests.csproj `
   çok uzun girdilerde iş yükünü sınırlar.
 - Filtre yalnızca **sohbet metnini** süzer. Görünen ad doğrulaması ayrıdır
   (`Auth:DisplayName` kuralları).
+
+---
+
+## 13. Canlı dağıtım (Windows Service)
+
+Bu bölüm, `game.koseli.com.tr:5002` üzerinde çalışan **kurulu** dağıtımı ve onu
+yeniden üretmeyi anlatır. Kurulum 2026-11-16'da yapıldı ve doğrulandı.
+
+### 13.1 Kurulu durum
+
+| Öğe | Değer |
+| --- | --- |
+| Servis adı | `BackgammonServer` |
+| Görünen ad | Backgammon Game Server |
+| Başlangıç türü | Automatic (Delayed Start) |
+| Çalıştığı hesap | `LocalSystem` |
+| İkili konumu | `C:\BackgammonServer\Backgammon.Server.exe` |
+| İçerik kökü | `C:\BackgammonServer` |
+| Veritabanı | `C:\BackgammonServer\data\backgammon.db` (SQLite, WAL) |
+| Log | `C:\BackgammonServer\logs\backgammon-YYYYMMDD.log` |
+| gRPC uç noktası | `https://[::]:5002` (TLS + HTTP/2) |
+| Sağlık uç noktası | `http://localhost:5003` (yalnızca loopback) |
+| Güvenlik duvarı | `BG-GameServer-5002` (TCP 5002 Inbound Allow) |
+| Sertifika | `CN=game.koseli.com.tr`, `Cert:\LocalMachine\WebHosting`, bitiş 2027-02-12 |
+| Çökme politikası | `sc.exe failure` → restart 5 s / 15 s / 60 s, `reset= 86400` |
+
+### 13.2 Sırlar (makine ortam değişkeni)
+
+`appsettings.Production.json` içinde **`Auth` bölümü yoktur**. Sırlar makine
+düzeyinde ortam değişkeni olarak tutulur:
+
+```powershell
+# yönetici; değerleri ASLA repoya yazmayın
+[Environment]::SetEnvironmentVariable('Auth__SigningKey',     '<64 karakter base64>', 'Machine')
+[Environment]::SetEnvironmentVariable('Auth__DeviceIdPepper', '<64 karakter base64>', 'Machine')
+[Environment]::SetEnvironmentVariable('ASPNETCORE_ENVIRONMENT', 'Production', 'Machine')
+[Environment]::SetEnvironmentVariable('DOTNET_ENVIRONMENT',     'Production', 'Machine')
+```
+
+Üretmek için:
+
+```powershell
+$bytes = New-Object byte[] 48
+[System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+[Convert]::ToBase64String($bytes)
+```
+
+> `Auth:DeviceIdPepper` en az **32 karakter** olmalıdır (`[MinLength(32)]`), aksi
+> hâlde servis `OptionsValidationException` ile açılmaz.
+
+### 13.3 Yayınlama
+
+```powershell
+Set-Location 'F:\Projects\VijualStudioski\BackgammonServer'
+Remove-Item -Recurse -Force C:\Temp\bg-publish -ErrorAction SilentlyContinue
+dotnet publish src\Backgammon.Server -c Release -r win-x64 --self-contained false -o C:\Temp\bg-publish
+(Get-ChildItem C:\Temp\bg-publish -Recurse -File).Count   # ~145
+```
+
+`--self-contained false` seçildi: sunucuda .NET 10 ASP.NET Core Runtime kurulu,
+böylece yayın boyutu ~14 MB kalır (self-contained ~90 MB).
+
+### 13.4 Dağıtma
+
+```powershell
+# 1) paketle (ağ üzerinden tek dosya, hızlı)
+Compress-Archive -Path 'C:\Temp\bg-publish\*' -DestinationPath 'C:\Temp\bg-publish.zip' -Force
+
+# 2) sunucuya kopyala ve yerleştir
+$cred = New-Object System.Management.Automation.PSCredential('Administrator',
+    (ConvertTo-SecureString '<parola>' -AsPlainText -Force))
+$s = New-PSSession -ComputerName 192.227.177.143 -Credential $cred
+Copy-Item 'C:\Temp\bg-publish.zip' -Destination 'C:\Temp\bg-publish.zip' -ToSession $s -Force
+Invoke-Command -Session $s -ScriptBlock {
+    Stop-Service BackgammonServer -Force
+    Start-Sleep -Seconds 3
+    Remove-Item -Recurse -Force 'C:\Temp\bg-deploy' -ErrorAction SilentlyContinue
+    Expand-Archive 'C:\Temp\bg-publish.zip' 'C:\Temp\bg-deploy' -Force
+    # data/ ve logs/ korunur; veritabanı dosyalarına dokunulmaz
+    robocopy 'C:\Temp\bg-deploy' 'C:\BackgammonServer' /E /NFL /NDL /NJH /NJS /R:1 /W:1 `
+        /XF '*.db' '*.db-wal' '*.db-shm'
+    Start-Service BackgammonServer
+    Start-Sleep -Seconds 8
+    Get-Service BackgammonServer | Select-Object Name,Status
+}
+Remove-PSSession $s
+```
+
+> **`robocopy exit=3` normaldir** (dosya kopyalandı + fazlalıklar silindi).
+> `exit >= 8` gerçek hatadır.
+>
+> **Çalışan exe'nin üzerine yazılamaz** — servisi durdurmadan kopyalamayın.
+
+### 13.5 Doğrulama
+
+```powershell
+Invoke-Command -Session $s -ScriptBlock {
+    $log = Get-ChildItem 'C:\BackgammonServer\logs' -Filter '*.log' |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    Get-Content $log.FullName -Tail 30
+}
+```
+
+Beklenen satırlar:
+
+```
+Content filter 'profanity-mask' active with 77 terms (0 configured, 10 whitelisted).
+Game rules 'tavlaai-v1' active (provider TavlaAI).
+Bot brain 'tavlaai-heuristic-pip-v1' active (provider TavlaAI).
+Seeded 3 chat room(s).
+Now listening on: https://[::]:5002
+Now listening on: http://localhost:5003
+Application started. Hosting environment: Production; Content root path: C:\BackgammonServer
+```
+
+Sağlık kontrolü (sunucu üzerinde):
+
+```powershell
+Invoke-RestMethod http://localhost:5003/health
+# {"status":"ok","activeMatches":0,...}
+```
+
+İnternetten taşıma kanıtı (istemci bağlandıktan sonra log'da):
+
+```
+Connection 0HNQ3OR8I07US from ::ffff:31.206.125.4: http=HTTP/2 tls=Tls12 cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+```
+
+> `tls=Tls12` görünmesi **beklenen**: Windows 10 istemcilerinde TLS 1.3 istemci
+> tarafı varsayılan olarak kapalıdır (`SCHANNEL\Protocols\TLS 1.3\Client` anahtarı
+> yok). Sunucu tarafı TLS 1.3 loopback testinde kanıtlanmıştır — `RUNBOOK.md` §2.6.1.
+
+### 13.6 Veritabanı migration'ı
+
+`appsettings.Production.json` içinde `Database:AutoMigrate = false` ve
+`Database:FailOnPendingMigrations = true`. Yani **şema değişikliği olan bir
+sürüm otomatik uygulanmaz, açılış durur**. Bilinçli bir güvenlik ağıdır.
+
+Migration uygulamak (bakım penceresinde):
+
+```powershell
+# 1) yedek al
+Invoke-Command -Session $s -ScriptBlock { & 'C:\Services\Backup\Backup-All.ps1' }
+
+# 2) tek seferlik override ile başlat
+Invoke-Command -Session $s -ScriptBlock {
+    Stop-Service BackgammonServer -Force
+    [Environment]::SetEnvironmentVariable('Database__AutoMigrate', 'true', 'Machine')
+    Start-Service BackgammonServer
+    Start-Sleep -Seconds 15
+    Get-Content 'C:\BackgammonServer\logs\backgammon-*.log' -Tail 20 |
+        Select-String 'migration|Migrat'
+    Stop-Service BackgammonServer -Force
+    [Environment]::SetEnvironmentVariable('Database__AutoMigrate', $null, 'Machine')
+    Start-Service BackgammonServer
+}
+```
+
+Doğrulama:
+
+```powershell
+Invoke-Command -Session $s -ScriptBlock {
+    & 'C:\Tools\sqlite3.exe' 'C:\BackgammonServer\data\backgammon.db' `
+        'SELECT "MigrationId" FROM "__EFMigrationsHistory";'
+}
+```
+
+### 13.7 Log ve disk
+
+- Serilog günlük dosya, gün başına yeni dosya, 14 gün saklama.
+- `C:\BackgammonServer\logs` büyümesi izlenmeli; tek C: sürücüsü ~37 GB boş.
+- `TransportDiagnostics` her **bağlantı** için bir satır yazar (4096 kayıtla
+  sınırlı, `Connection.Id` ile tekilleştirilir). Gürültü olursa
+  `appsettings.Production.json` içinde
+  `"Backgammon.Server.Infrastructure.TransportDiagnostics": "Warning"` yapın.
+
+### 13.8 Servis yönetimi
+
+```powershell
+Get-Service BackgammonServer
+Restart-Service BackgammonServer
+Stop-Service BackgammonServer -Force
+sc.exe qc BackgammonServer
+sc.exe qfailure BackgammonServer
+```
+
+Servisi kaldırmak:
+
+```powershell
+Stop-Service BackgammonServer -Force
+sc.exe delete BackgammonServer
+Remove-NetFirewallRule -DisplayName 'BG-GameServer-5002'
+# C:\BackgammonServer klasörünü SİLMEDEN önce yedek alın (RUNBOOK §6)
+```
+
+---
+## 14. Kural sağlayıcısı (`Rules:Provider`) — işletim
+
+Aşama 4'ten itibaren sunucu iki kural kümesinden birini çalıştırabilir. Seçim
+**yapılandırma** iledir; ikili aynıdır.
+
+| Değer | Nerede | Ne çalışır |
+| --- | --- | --- |
+| `Placeholder` | `appsettings.json` (geliştirme) | `PlaceholderGameRules` + rastgele bot |
+| `TavlaAI` | `appsettings.Production.json` (canlı) | Gerçek motor (`tavlaai-v1`) + sezgisel bot (`tavlaai-heuristic-pip-v1`) |
+
+### 14.1 Açılış doğrulaması
+
+`Program.cs` içindeki `ValidateRules(app)` sağlayıcıyı **açılışta** çözer. Beklenen
+log satırları:
+
+```
+Game rules 'tavlaai-v1' active (provider TavlaAI).
+Bot brain 'tavlaai-heuristic-pip-v1' active (provider TavlaAI).
+```
+
+Bilinmeyen veya kullanılamayan sağlayıcı açılışı **durdurur**:
+
+```
+Unhandled exception. System.InvalidOperationException: Unknown Rules:Provider 'Bogus'. ...
+```
+
+Bu, "sessizce yer tutucuya düşme" riskini ortadan kaldırır.
+
+### 14.2 Sağlayıcıyı değiştirme (bakım penceresi gerekmez)
+
+```powershell
+# canlı sunucuda
+$cfg = 'C:\BackgammonServer\appsettings.Production.json'
+(Get-Content $cfg -Raw) -replace '"Provider":\s*"[^"]*"', '"Provider": "TavlaAI"' |
+    Set-Content $cfg -Encoding UTF8
+Restart-Service BackgammonServer
+Start-Sleep -Seconds 8
+Get-Content 'C:\BackgammonServer\logs\backgammon-*.log' -Tail 20 |
+    Select-String 'Game rules|Bot brain'
+```
+
+> **Dikkat:** `Rules:Provider` değişikliği **devam eden maçları etkilemez** —
+> `MatchSession` kural örneğini oluşturulma anında alır. Yeni maçlar yeni
+> sağlayıcıyla başlar. Yine de canlıda değiştirmeyi bakım penceresine denk getirin.
+
+### 14.3 Motor deposu olmayan makinede derleme
+
+`Directory.Build.props` içindeki `TavlaAIEngineProject` / `TavlaAIEngineAvailable`
+özellikleri motor bulunamadığında `TAVLAI_ENGINE` sabitini tanımlamaz ve motoru
+kullanan dosyaları derlemeden çıkarır. Bu durumda `Rules:Provider=TavlaAI`
+**çalışmaz** (açılış durur) — bu bilinçli bir güvenlik ağıdır.
+
+```powershell
+# motor başka bir yerdeyse
+dotnet build Backgammon.slnx -p:TavlaAIEngineProject=D:\TavlaAI\Backgammon.Core\Backgammon.Core.csproj
+```
+
+### 14.4 Unity istemcisine derleme dağıtımı
+
+```powershell
+Set-Location 'F:\Projects\VijualStudioski\BackgammonServer'
+pwsh -File scripts\unity\Sync-UnityPlugins.ps1
+```
+
+Betik `Backgammon.Contracts.dll`, `Backgammon.Rules.dll`,
+`Backgammon.Rules.TavlaAI.dll` ve `Backgammon.Client.dll` dosyalarını
+`F:\Projects\Unity\Tavla3D\Assets\Plugins\Managed` altına kopyalar ve motor
+deposunun kendi eklenti senkron betiğini çağırır. İdempotenttir; `-SkipBuild`
+ve `-SkipEngine` anahtarları vardır.
+
+> **Sürüm uyumu:** Unity'deki `MessagePack` **3.1.12** olmalıdır
+> (`Assets/packages.config`). Sunucu ile aynı olmazsa tel formatı bozulur.
+
+### 14.5 Aşama 4 dağıtım kaydı (2026-11-16)
+
+| Adım | Sonuç |
+| --- | --- |
+| `dotnet publish src\Backgammon.Server -c Release -r win-x64 --self-contained false` | 145 dosya |
+| Servis durduruldu, `robocopy /E` ile `C:\BackgammonServer` üzerine yazıldı (`*.db*` hariç) | `robocopy exit=3` (kopyalandı + fazlalıklar) |
+| Servis başlatıldı | `Running` |
+| Açılış logu | `Game rules 'tavlaai-v1' active`, `Bot brain 'tavlaai-heuristic-pip-v1' active`, `Seeded 3 chat room(s).`, `Now listening on: https://[::]:5002` |
+| Canlı uçtan uca sonda | 30 tur, hepsi kabul; bar girişi (`-1->22`), toplama (`5->0`), çift zar 4 adım |
+| Taşıma kanıtı | `Connection ... from ::ffff:31.206.125.4: http=HTTP/2 tls=Tls12 cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384` |
+
+Sondanın çalıştırılması (geliştirme makinesinde, geçici proje):
+
+```powershell
+# C:\Temp\bg-live-probe2 — Backgammon.Client + Backgammon.Rules.TavlaAI referansları
+dotnet run -c Release
+# beklenen: LOGIN ok protocol=2 ... RULES=tavlaai-v1 BOT=tavlaai-heuristic-pip-v1 ... RESULT=PASS
+```
+
+### 14.6 Geri alma
+
+```powershell
+# 1) önceki ikiliye dön (yedekten)
+Stop-Service BackgammonServer
+robocopy 'C:\Backups\Current\app' 'C:\BackgammonServer' /E /XF '*.db' '*.db-wal' '*.db-shm'
+Start-Service BackgammonServer
+
+# 2) veya yalnızca kural sağlayıcısını yer tutucuya çek
+(Get-Content 'C:\BackgammonServer\appsettings.Production.json' -Raw) `
+    -replace '"Provider":\s*"[^"]*"', '"Provider": "Placeholder"' |
+    Set-Content 'C:\BackgammonServer\appsettings.Production.json' -Encoding UTF8
+Restart-Service BackgammonServer
+```
+
+> Yedek setinde `app` klasörü yoksa (yalnızca veri yedekleniyorsa) geri dönüş
+> için önceki `dotnet publish` çıktısını saklayın. `Backup-All.ps1` uygulama
+> ikilisini **kopyalamaz**; yalnızca veriyi yedekler.

@@ -86,6 +86,19 @@ namespace Backgammon.Server.Configuration
         AutoPass = 1,
     }
 
+    /// <summary>Which <c>IGameRules</c> / <c>IBotBrain</c> implementation the server uses.</summary>
+    public sealed class RulesOptions
+    {
+        public const string SectionName = "Rules";
+
+        /// <summary>
+        /// <c>Placeholder</c> (default) or <c>TavlaAI</c>. The placeholder is a stub rule set
+        /// and must not be used in production; <c>TavlaAI</c> requires the real engine to have
+        /// been available at build time.
+        /// </summary>
+        public string Provider { get; set; } = "Placeholder";
+    }
+
     public sealed class MatchOptions
     {
         public const string SectionName = "Match";

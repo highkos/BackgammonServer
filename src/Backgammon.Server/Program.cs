@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using Backgammon.Rules;
 using Backgammon.Rules.Placeholder;
 using Backgammon.Rules.Social;
+using Backgammon.Rules.TavlaAI;
 using Backgammon.Server.Auth;
 using Backgammon.Server.Chat;
 using Backgammon.Server.Configuration;
@@ -46,6 +47,7 @@ var app = builder.Build();
 ConfigurePipeline(app);
 InitializeDatabase(app);
 ValidateContentFilter(app);
+ValidateRules(app);
 
 app.Lifetime.ApplicationStopping.Register(() =>
 {
@@ -100,6 +102,10 @@ static void ConfigureOptions(WebApplicationBuilder builder)
     var configuration = builder.Configuration;
 
     services.AddOptions<TransportOptions>().Bind(configuration.GetSection(TransportOptions.SectionName));
+    services.AddOptions<RulesOptions>()
+        .Bind(configuration.GetSection(RulesOptions.SectionName))
+        .ValidateDataAnnotations()
+        .ValidateOnStart();
     services.AddOptions<AuthOptions>()
         .Bind(configuration.GetSection(AuthOptions.SectionName))
         .ValidateDataAnnotations()
@@ -231,8 +237,8 @@ static void ConfigureServices(WebApplicationBuilder builder)
 
     services.AddSingleton<IClock, SystemClock>();
     services.AddSingleton<IDiceRoller, CryptoDiceRoller>();
-    services.AddSingleton<IGameRules, PlaceholderGameRules>();
-    services.AddSingleton<IBotBrain, PlaceholderBotBrain>();
+    services.AddSingleton<IGameRules>(sp => CreateGameRules(sp));
+    services.AddSingleton<IBotBrain>(sp => CreateBotBrain(sp));
 
     services.AddSingleton<DeviceIdHasher>();
     services.AddSingleton<DisplayNameValidator>();
@@ -376,6 +382,71 @@ static void ValidateContentFilter(WebApplication app)
     // Resolve eagerly so a misconfigured Chat:Filter:Provider fails at startup instead of on
     // the first chat message, and so the active term count is always in the log.
     _ = app.Services.GetRequiredService<IContentFilter>();
+}
+
+static void ValidateRules(WebApplication app)
+{
+    // Resolve eagerly so a misconfigured Rules:Provider fails at startup instead of on the
+    // first match, and so the active rule set and bot are always in the log.
+    _ = app.Services.GetRequiredService<IGameRules>();
+    _ = app.Services.GetRequiredService<IBotBrain>();
+}
+
+static IGameRules CreateGameRules(IServiceProvider services)
+{
+    var options = services.GetRequiredService<IOptions<RulesOptions>>().Value;
+    var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger("GameRules");
+
+    if (string.Equals(options.Provider, TavlaAiRulesProvider.ProviderName, StringComparison.OrdinalIgnoreCase))
+    {
+        if (!TavlaAiRulesProvider.IsAvailable)
+        {
+            throw new InvalidOperationException(
+                "Rules:Provider is 'TavlaAI' but " + TavlaAiRulesProvider.UnavailableMessage);
+        }
+
+        var rules = TavlaAiRulesProvider.CreateRules();
+        logger.LogInformation("Game rules '{Name}' active (provider TavlaAI).", rules.Name);
+        return rules;
+    }
+
+    if (string.Equals(options.Provider, "Placeholder", StringComparison.OrdinalIgnoreCase))
+    {
+        logger.LogWarning(
+            "Game rules provider is 'Placeholder'. It is not real backgammon; " +
+            "do not ship this configuration to production.");
+        return new PlaceholderGameRules();
+    }
+
+    throw new InvalidOperationException(
+        $"Unknown Rules:Provider '{options.Provider}'. Use 'TavlaAI' or 'Placeholder'.");
+}
+
+static IBotBrain CreateBotBrain(IServiceProvider services)
+{
+    var options = services.GetRequiredService<IOptions<RulesOptions>>().Value;
+    var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger("BotBrain");
+
+    if (string.Equals(options.Provider, TavlaAiRulesProvider.ProviderName, StringComparison.OrdinalIgnoreCase))
+    {
+        if (!TavlaAiRulesProvider.IsAvailable)
+        {
+            throw new InvalidOperationException(
+                "Rules:Provider is 'TavlaAI' but " + TavlaAiRulesProvider.UnavailableMessage);
+        }
+
+        var bot = TavlaAiRulesProvider.CreateBot();
+        logger.LogInformation("Bot brain '{Name}' active (provider TavlaAI).", bot.Name);
+        return bot;
+    }
+
+    if (string.Equals(options.Provider, "Placeholder", StringComparison.OrdinalIgnoreCase))
+    {
+        return new PlaceholderBotBrain();
+    }
+
+    throw new InvalidOperationException(
+        $"Unknown Rules:Provider '{options.Provider}'. Use 'TavlaAI' or 'Placeholder'.");
 }
 
 static void InitializeDatabase(WebApplication app)

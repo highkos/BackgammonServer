@@ -4,12 +4,14 @@ Online tavla oyunu için **otoriter (server-authoritative)** sunucu altyapısı.
 ASP.NET Core + MagicOnion (gRPC/HTTP2 + MessagePack). İstemci Unity/C# (Android,
 Google Play hedefli).
 
-> **Durum: Aşama 1, Aşama 2 ve Aşama 3 tamamlandı.** 265 test yeşil, derleme
-> 0 uyarı. Aşama 2 sosyal özellikleri (sohbet, arkadaş/engel/şikâyet, seyirci,
-> sıralama) sunucuda çalışıyor; gerçek küfür filtresi etkin. Aşama 3'te istemci
-> sarmalayıcıları, motor uyum testi, Windows Server 2022 TLS doğrulaması ve
-> **canlıya dağıtım** (`game.koseli.com.tr:5002`, Windows Service) tamamlandı.
-> Unity istemcisi henüz yok.
+> **Durum: Aşama 1, Aşama 2, Aşama 3 ve Aşama 4 tamamlandı.** 315 .NET testi +
+> 20 Unity EditMode testi yeşil, derleme 0 uyarı. Aşama 2 sosyal özellikleri
+>(sohbet, arkadaş/engel/şikâyet, seyirci, sıralama) sunucuda çalışıyor; gerçek
+> küfür filtresi etkin. Aşama 3'te istemci sarmalayıcıları, motor uyum testi,
+> Windows Server 2022 TLS doğrulaması ve **canlıya dağıtım**
+> (`game.koseli.com.tr:5002`, Windows Service) tamamlandı. Aşama 4'te **gerçek
+> tavla motoru** (`TavlaAI`) adaptörle sunucuya bağlandı ve Unity istemcisi
+> **çevrimiçi mod** kazandı (mevcut çevrimdışı oyun korunuyor).
 
 ---
 
@@ -22,7 +24,8 @@ Google Play hedefli).
 - [Geliştirme: cleartext (h2c) vs TLS](#geliştirme-cleartext-h2c-vs-tls)
 - [Sırlar](#sırlar)
 - [İstemci kütüphanesi (Unity'ye hazır)](#i̇stemci-kütüphanesi-unityye-hazır)
-- [Gerçek tavla motoru ve bot adaptörü](#gerçek-tavla-motoru-ve-bot-adaptörü)
+- [Gerçek tavla motoru ve bot adaptörü (Aşama 4)](#gerçek-tavla-motoru-ve-bot-adaptörü-aşama-4--uygulandı)
+- [Unity çevrimiçi mod](#unity-çevrimiçi-mod)
 - [Dokümanlar](#dokümanlar)
 - [Yedekleme (canlı sunucu)](#yedekleme-canlı-sunucu)
 - [Testler](#testler)
@@ -62,10 +65,12 @@ BackgammonServer/
 │   ├── UNITY_INTEGRATION.md
 │   └── PRIVACY.md
 ├── scripts/                        # servis kurulum, yedekleme
-│   └── backup/                     # Backup-All / Install-BackupTask / Restore-All
+│   ├── backup/                     # Backup-All / Install-BackupTask / Restore-All
+│   └── unity/                      # Sync-UnityPlugins (paylaşılan derlemeler → Unity)
 ├── src/
 │   ├── Backgammon.Contracts/       # netstandard2.1 — hub arayüzleri, DTO'lar
 │   ├── Backgammon.Rules/           # netstandard2.1 — IGameRules, IBotBrain, IContentFilter
+│   ├── Backgammon.Rules.TavlaAI/   # netstandard2.1 — gerçek motor adaptörü (TAVLAI_ENGINE)
 │   ├── Backgammon.Client/          # netstandard2.1 — UI'dan bağımsız istemci
 │   ├── Backgammon.Server/          # net10.0 — ASP.NET Core + MagicOnion
 │   │   ├── Auth/  Chat/  Data/  Hubs/  Infrastructure/
@@ -81,12 +86,14 @@ Bağımlılık yönü **tek taraflıdır**:
 ```text
 Server ──► Rules ──► Contracts
    │                     ▲
+   ├──► Rules.TavlaAI ───┤        (Rules.TavlaAI ──► Backgammon.Core)
    └──► Client ──────────┘
 TestClient ──► Client, Contracts
 Tests ──► hepsi
 ```
 
 `Contracts` hiçbir şeye bağımlı değildir. `Rules` yalnızca `Contracts`'a bağımlıdır.
+`Rules.TavlaAI` iki dünyanın **tek** buluşma noktasıdır; `Rules` motoru tanımaz.
 
 ---
 
@@ -232,7 +239,7 @@ Sertifika ve TLS/HTTP2 adımları: [`docs/RUNBOOK.md` §2–3](docs/RUNBOOK.md).
 | Veritabanı | `C:\BackgammonServer\data\backgammon.db` (SQLite, WAL) |
 | Günlükler | `C:\BackgammonServer\logs\backgammon-<tarih>.log` |
 
-Kurulum, doğrulama ve sorun giderme: [`docs/RUNBOOK.md`](docs/RUNBOOK.md) §12–§13.
+Kurulum, doğrulama ve sorun giderme: [`docs/RUNBOOK.md`](docs/RUNBOOK.md) §12–§14.
 
 ---
 
@@ -279,10 +286,11 @@ tip içermez**. Aşama 1 hub'ı `BackgammonClient` ile, Aşama 2 hub'ları ise
 | --- | --- |
 | `BackgammonClient` | Giriş, eşleşme, maç, hamle, otomatik yeniden bağlanma, oturum kurtarma, durum senkronu |
 | `ClientSession` | Değişmez `(GrpcChannel, AccessToken, PlayerDto)`; her çağrıya `authorization` başlığı ekler |
-| `GameErrorTranslator` | `RpcException` → `GameErrorException`; `"<kod>|<mesaj>"` tel formatını tek yerde çözer |
+| `GameErrorTranslator` | `RpcException` → `GameErrorException`; `"<kod> \| <mesaj>"` tel formatını tek yerde çözer |
 | `Stage2HubClient<THub, TReceiver>` | Dört Aşama 2 sarmalayıcısının ortak tabanı |
 | `ChatClient` / `SocialClient` / `SpectatorClient` / `LeaderboardClient` | Hub başına sarmalayıcı + C# olayları |
 | `Stage2Clients` | Dördünü bir arada tutar; oturum kurulunca **otomatik bağlanır**, yeniden bağlanmada tekrar bağlanır, hub bazında hatayı izole eder |
+| `ClientOptions.HttpHandlerFactory` | Unity'nin `YetAnotherHttpHandler` (`Http2Only = true`) örneğini enjekte etmesini sağlayan taşıma dikişi; kütüphane Unity'ye özel tip görmez |
 
 ```csharp
 await using var stage2 = new Stage2Clients(client);
@@ -299,41 +307,81 @@ olaylar arka planda gelir. Unity tarafında `BackgammonClient.Dispatcher` (veya 
 
 ---
 
-## Gerçek tavla motoru ve bot adaptörü
+## Gerçek tavla motoru ve bot adaptörü (Aşama 4 — uygulandı)
 
-Aşama 1'de `Backgammon.Rules` içinde **yer tutucu (placeholder)** uygulamalar
-bulunur:
+Kullanıcının kendi tavla motoru (`F:\Projects\VijualStudioski\TavlaAI_Project`,
+`Backgammon.Core`) **adaptörle** bağlanmıştır. Çeviri yok, ikinci kopya yok:
+sunucu ve Unity **aynı** `TavlaAiGameRules` / `TavlaAiBotBrain` derlemesini kullanır.
 
-- `PlaceholderGameRules` — gerçek tavla kuralı değil; aralık içi hamleleri kabul
-  eden yer tutucu. Sınıf adında ve XML doc'unda `Placeholder` olarak işaretlidir.
-- `PlaceholderRandomBotBrain` — rastgele geçerli hamle seçen.
-
-Gerçek C# tavla motorunuz ve bot yapay zekânız **sonraki adımda adaptörle**
-bağlanacak. **Çeviri yok, adaptör var:**
-
-```csharp
-// Backgammon.Rules/Adapters/MyEngineGameRules.cs  (Aşama 2+)
-public sealed class MyEngineGameRules : IGameRules
-{
-	private readonly MyBackgammonEngine _engine;   // mevcut motorunuz
-
-	public GameStateDto CreateInitialState(...) => _engine.ToDto(...);
-	public IReadOnlyList<MoveDto> GetLegalMoves(...) => _engine.LegalMoves(...);
-	public TurnValidationResult ValidateTurn(...) => _engine.Validate(...);
-	public GameStateDto ApplyTurn(...) => _engine.Apply(...);
-	public MatchOutcome EvaluateMatch(...) => _engine.Evaluate(...);
-}
+```
+Backgammon.Contracts  (netstandard2.1)
+        ▲                    ▲
+        │                    │
+Backgammon.Rules      Backgammon.Rules.TavlaAI   ← TEK buluşma noktası
+   (IGameRules,            │        │
+    IBotBrain,             │        └──► Backgammon.Core  (kullanıcının motoru)
+    IContentFilter)        │
+        ▲                  │
+        └──────────────────┴── Backgammon.Server  (Rules:Provider ile seçer)
 ```
 
-Adaptör noktaları:
+| Bileşen | Görev |
+| --- | --- |
+| `TavlaAiBoardMapper` | DTO ↔ motor tahtası. **Ayna kuralı:** `dtoIndex = 24 - tavlaPoint`. Bar DTO `-1` ↔ motor `0`/`25`; toplama DTO `24` ↔ motor `25`/`0` |
+| `TavlaAiGameRules` | `IGameRules` — `LegalMoveGenerator` + `BackgammonEngine` |
+| `TavlaAiBotBrain` | `IBotBrain` — `GenerateAfterStates` + puanlayıcı |
+| `ITavlaAiPositionScorer` | Eğitilmiş ONNX ağı için dikiş; bugün `HeuristicPositionScorer` (`heuristic-pip-v1`) |
+| `TavlaAiRulesProvider` | Sunucu fabrikası |
 
-| Arayüz | Dosya | Amaç |
+### Sağlayıcı seçimi
+
+`Rules:Provider` yapılandırma anahtarı hangi kural kümesinin çalışacağını belirler:
+
+| Değer | Nerede | Ne çalışır |
 | --- | --- | --- |
-| `IGameRules` | `src/Backgammon.Rules/IGameRules.cs` | Kural motoru |
-| `IBotBrain` | `src/Backgammon.Rules/IBotBrain.cs` | Bot yapay zekâsı |
+| `Placeholder` | `appsettings.json` (geliştirme) | `PlaceholderGameRules` + rastgele bot |
+| `TavlaAI` | `appsettings.Production.json` (canlı) | Gerçek motor + sezgisel bot |
 
-Sunucu yalnızca bu iki arayüzü tanır; DI ile hangi uygulamanın kullanılacağı
-seçilir. Yer tutucudan gerçeğe geçiş **tek satırlık DI kaydı** ile olur.
+Bilinmeyen veya kullanılamayan sağlayıcı **açılışı durdurur** (`ValidateRules`).
+Canlı açılış logu:
+
+```
+Game rules 'tavlaai-v1' active (provider TavlaAI).
+Bot brain 'tavlaai-heuristic-pip-v1' active (provider TavlaAI).
+```
+
+### Motor deposu olmayan makinede derleme
+
+`Directory.Build.props` içindeki `TavlaAIEngineProject` / `TavlaAIEngineAvailable`
+özellikleri motor bulunamadığında `TAVLAI_ENGINE` sabitini tanımlamaz ve motoru
+kullanan dosyaları derlemeden çıkarır. `dotnet build Backgammon.slnx` yine başarılı
+olur; üretimde `Rules:Provider=TavlaAI` istenirse açılış durur.
+
+```powershell
+# motor deposu başka bir yerdeyse
+dotnet build Backgammon.slnx -p:TavlaAIEngineProject=D:\TavlaAI\Backgammon.Core\Backgammon.Core.csproj
+```
+
+### Sertifikasyon
+
+`TavlaAiRulesConformanceTests : GameRulesConformanceTests` — 30 testlik uyum paketi
+gerçek motora karşı çalışır (determinizm, sürüm ilerlemesi, geçersiz hamle reddi,
+zar tüketimi, maç bitişi, bot hamlesinin kurala uygunluğu, statik durum yokluğu).
+Motor değişse de paket aynı kalır.
+
+### Unity çevrimiçi mod
+
+Unity projesi (`F:\Projects\Unity\Tavla3D`) **çift modludur**: mevcut çevrimdışı
+oyun (`GameMode.Local`) korunur, yeni `GameMode.Online` sunucunun yetkili olduğu
+moddur. Çevrimiçi modda zar sunucuda atılır, hamle sunucuda doğrulanır ve tahta
+yalnızca sunucu snapshot'ından güncellenir.
+
+```powershell
+# paylaşılan derlemeleri Unity'ye kopyala (idempotent)
+pwsh -File scripts/unity/Sync-UnityPlugins.ps1
+```
+
+Ayrıntı: [`docs/UNITY_INTEGRATION.md`](docs/UNITY_INTEGRATION.md) §5.3–§5.4.
 
 ---
 
@@ -395,6 +443,9 @@ Ayrıntı: [`docs/RUNBOOK.md`](docs/RUNBOOK.md) §6, karar: `DECISIONS.md` ADR-0
 | Entegrasyon (Aşama 2) | Gerçek sunucuya karşı: sohbet (maç/oda/DM), arkadaşlık, engel, şikâyet, seyirci katılımı, sıralama | `tests\Backgammon.Tests` |
 | Birim (Aşama 3) | İstemci sarmalayıcıları: `ClientSession`, `GameErrorTranslator`, `Stage2HubClient`, dört hub sarmalayıcısı, `Stage2Clients` bağlanma/yeniden bağlanma/izolasyon | `tests\Backgammon.Tests\ClientWrapperTests.cs` |
 | Uyum (Aşama 3) | `GameRulesConformanceTests` — 30 testlik motor sertifikasyon paketi (determinizm, sürüm ilerlemesi, geçersiz hamle reddi, zar tüketimi, maç bitişi, bot hamlesi, statik durum yokluğu) | `tests\Backgammon.Tests\RulesConformanceTests.cs` |
+| Uyum (Aşama 4) | `TavlaAiRulesConformanceTests` — 30 testlik paket **gerçek motora** karşı; `TavlaAiAdapterTests` (15) eşleme/zar/toplama; `RulesProviderIntegrationTests` (2) sağlayıcı fabrikası | `tests\Backgammon.Tests\TavlaAi*.cs` |
+| Birim (Aşama 4) | `ClientTransportTests` — `HttpHandlerFactory` dikişi (Unity `YetAnotherHttpHandler` enjeksiyonu) | `tests\Backgammon.Tests\ClientTransportTests.cs` |
+| Unity EditMode (Aşama 4) | `OnlineBoardAdapterTests` — 13 test: ayna numaralandırma, bar/toplama, zar, tur rengi, maç skoru, `MoveSequence` ↔ `MoveDto` | `Assets\Backgammon.Online\Tests\EditMode` |
 | Konsol | Tüm senaryolar `PASS`/`FAIL` (kabul kanıtı) | `src\Backgammon.TestClient` |
 | Yük | 200 eşzamanlı maç (400 bağlantı), rastgele kopmalar | `--scenario load-200` |
 
@@ -403,24 +454,31 @@ dotnet test
 dotnet run --project src\Backgammon.TestClient -- --scenario all
 ```
 
-`dotnet test` **265 test** çalıştırır (252 birim/uyum + 13 entegrasyon). Entegrasyon
+`dotnet test` **315 test** çalıştırır (302 birim/uyum + 13 entegrasyon). Entegrasyon
 testleri gerçek `Backgammon.Server` sürecini başlatır, bu yüzden toplam süre
 ~35 s'dir. Konsol istemci senaryoları ayrıca korunur; `--scenario all` 10 senaryoyu
 sırayla çalıştırır (~3,5 dk).
 
-**Gerçek motoru sertifiye etmek.** `GameRulesConformanceTests` soyut bir taban
-sınıftır; gerçek tavla motoru bağlanınca tek bir alt sınıf yazılır:
+Unity tarafı ayrı çalışır (Unity Editor gerekir):
+
+```powershell
+& "C:\Program Files\Unity\Hub\Editor\6000.3.8f1\Editor\Unity.exe" `
+    -batchmode -nographics -projectPath F:\Projects\Unity\Tavla3D `
+    -runTests -testPlatform EditMode -testResults Logs\test-results.xml
+```
+
+**Gerçek motor sertifikasyonu.** `GameRulesConformanceTests` soyut bir taban
+sınıftır; gerçek motor için tek bir alt sınıf yazılmıştır:
 
 ```csharp
-public sealed class RealEngineConformanceTests : GameRulesConformanceTests
+public sealed class TavlaAiRulesConformanceTests : GameRulesConformanceTests
 {
-	protected override IGameRules CreateRules() => new RealGameRules();
-	protected override IBotBrain CreateBot() => new RealBotBrain();
+	protected override IGameRules CreateRules() => new TavlaAiGameRules();
+	protected override IBotBrain CreateBot() => new TavlaAiBotBrain();
 }
 ```
 
 ---
 
 ## Lisans
-
 Tüm hakları saklıdır. (Lisans bilgisi yayın öncesi eklenecek.)

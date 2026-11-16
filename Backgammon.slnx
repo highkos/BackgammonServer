@@ -3,6 +3,7 @@
     <Project Path="src/Backgammon.Client/Backgammon.Client.csproj" />
     <Project Path="src/Backgammon.Contracts/Backgammon.Contracts.csproj" />
     <Project Path="src/Backgammon.Rules/Backgammon.Rules.csproj" />
+    <Project Path="src/Backgammon.Rules.TavlaAI/Backgammon.Rules.TavlaAI.csproj" />
     <Project Path="src/Backgammon.Server/Backgammon.Server.csproj" />
     <Project Path="src/Backgammon.TestClient/Backgammon.TestClient.csproj" />
   </Folder>

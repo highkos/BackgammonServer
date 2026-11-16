@@ -633,7 +633,7 @@ MagicOnion API'sini doğrudan görmek zorunda değil.
 | Bileşen | Sorumluluk |
 | --- | --- |
 | `ClientSession` | Değişmez `(GrpcChannel, AccessToken, PlayerDto)` üçlüsü; `CreateCallOptions()` her çağrıya `authorization: Bearer <token>` ekler |
-| `GameErrorTranslator` | `RpcException` → `GameErrorException`; `"<kod>|<mesaj>"` tel formatını tek yerde çözer, trailer'lara ve `ExtractMessagePart`'a düşer, bilinmeyen kodda `InternalError` |
+| `GameErrorTranslator` | `RpcException` → `GameErrorException`; `"<kod> \| <mesaj>"` tel formatını tek yerde çözer, trailer'lara ve `ExtractMessagePart`'a düşer, bilinmeyen kodda `InternalError` |
 | `Stage2HubClient<THub, TReceiver>` | Dört sarmalayıcının ortak tabanı: `ConnectAsync`/`DisconnectAsync`, `CallAsync`, `Dispatch`, `IsConnected`, `Session`; `protected internal abstract TReceiver CreateReceiver()` test dikişi |
 | `ChatClient` | `IChatHub` sarmalayıcısı; `MessageReceived`, `MessageHidden`, `MembersChanged` olayları, 7 hub metodu |
 | `SocialClient` | `ISocialHub` sarmalayıcısı; 4 olay, 11 hub metodu |
@@ -661,7 +661,7 @@ sertifikasyon paketi aynı kalır.
 **Taşıma teşhisi.** `Infrastructure/TransportDiagnostics.cs` her **bağlantı** için bir kez
 `http=`, `tls=`, `cipher=` alanlarını loglar (`Connection.Id` ile tekilleştirilir, 4096
 kayıtla sınırlı). Canlıda gRPC'nin gerçekten HTTP/2 + TLS üzerinden gittiğinin sürekli
-kanıtıdır; `RUNBOOK.md` §2.6.1 ve §13.8'deki kanıtlar bu satırdan alınmıştır.
+kanıtıdır; `RUNBOOK.md` §2.6.1 ve §13.5'teki kanıtlar bu satırdan alınmıştır.
 
 **Canlı dağıtım.** `BackgammonServer` Windows Service (Automatic/Delayed, LocalSystem,
 `sc.exe failure` 5s/15s/60s), `C:\BackgammonServer`, `game.koseli.com.tr:5002` (TLS/HTTP2),
@@ -669,6 +669,103 @@ kanıtıdır; `RUNBOOK.md` §2.6.1 ve §13.8'deki kanıtlar bu satırdan alınm�
 tutulur (`Auth__SigningKey`, `Auth__DeviceIdPepper`), `appsettings.Production.json` içinde
 `Auth` bölümü **yoktur**. Ayrıntı: `RUNBOOK.md` §13, `DECISIONS.md` ADR-037.
 
+## 15.2 Aşama 4 — gerçek tavla motoru adaptörü ve Unity çevrimiçi mod
+
+Aşama 4 iki işi birlikte yapar: sunucuyu **gerçek** tavla motoruna bağlar ve Unity
+istemcisine **çevrimiçi mod** kazandırır. "Kural kodu tek kopya" ilkesi (Bölüm 4)
+her iki tarafta da korunur.
+
+### 15.2.1 Adaptör katmanı
+
+```
+Backgammon.Contracts  (netstandard2.1)   ← DTO'lar, hub arayüzleri, hata kodları
+        ▲                    ▲
+        │                    │
+Backgammon.Rules      Backgammon.Rules.TavlaAI   ← TEK buluşma noktası
+   (IGameRules,            │        │
+    IBotBrain,             │        └──► Backgammon.Core  (kullanıcının motoru)
+    IContentFilter)        │
+        ▲                  │
+        └──────────────────┴── Backgammon.Server  (Rules:Provider ile seçer)
+```
+
+| Bileşen | Sorumluluk |
+| --- | --- |
+| `TavlaAiBoardMapper` | DTO ↔ motor tahtası eşlemesi. **Ayna kuralı:** `dtoIndex = 24 - tavlaPoint`. Bar: DTO `-1` ↔ motor `0` (beyaz) / `25` (siyah). Toplama: DTO `24` ↔ motor `25` (beyaz) / `0` (siyah). `SetRemainingDice` zarı artan sırada yazar, çift/eksik zarı kabul eder |
+| `TavlaAiGameRules` | `IGameRules`. `GetLegalMoves` → `LegalMoveGenerator.GenerateAllLegalMoves` + kaynak nokta başına `GenerateFirstSteps` (bar önce), `(From<<16) \| (To<<8) \| Die` ile tekilleştirme. `ApplyTurn` → `BackgammonEngine.ApplyStep` sırayla; motorun `DebugAssert` istisnası `ErrorCode.InvalidMove`'a çevrilir |
+| `ITavlaAiPositionScorer` | Eğitilmiş ağ için **dikiş**: `Score(AfterStateList, index, perspective)` |
+| `HeuristicPositionScorer` | `heuristic-pip-v1`: pip × 10, blot × −6, rakip blot × +2, toplanan pul × 30, bardaki pul × −40, terminal bonus 1000 |
+| `TavlaAiBotBrain` | `IBotBrain`. `GenerateAfterStates` → en yüksek puanlı diziyi `MoveDto[]`'ye çevirir; pas için boş dizi |
+| `TavlaAiRulesProvider` | Sunucu giriş noktası: `ProviderName = "TavlaAI"`, `IsAvailable`, `CreateRules()`, `CreateBot()` |
+
+**Derleme kapısı.** `Directory.Build.props`:
+
+```xml
+<TavlaAIEngineProject Condition="'$(TavlaAIEngineProject)' == ''">..\TavlaAI_Project\Backgammon.Core\Backgammon.Core.csproj</TavlaAIEngineProject>
+<TavlaAIEngineAvailable Condition="Exists('$(TavlaAIEngineProject)')">true</TavlaAIEngineAvailable>
+```
+
+`TavlaAIEngineAvailable != true` iken `TAVLAI_ENGINE` sabiti tanımlanmaz ve motoru
+kullanan 5 dosya `<Compile Remove>` ile derlemeden çıkarılır. Böylece motor deposu
+olmayan bir makinede `dotnet build Backgammon.slnx` yine başarılı olur; üretimde
+`Rules:Provider=TavlaAI` istenirse `ValidateRules` açılışı durdurur.
+
+**Sağlayıcı seçimi.** `Rules:Provider` = `Placeholder` (geliştirme) / `TavlaAI`
+(üretim). Açılış logu:
+
+```
+Game rules 'tavlaai-v1' active (provider TavlaAI).
+Bot brain 'tavlaai-heuristic-pip-v1' active (provider TavlaAI).
+```
+
+**Sertifikasyon.** `TavlaAiRulesConformanceTests : GameRulesConformanceTests`
+(30 test) motoru `IGameRules` sözleşmesine karşı doğrular; `TavlaAiAdapterTests`
+(15) eşleme/zar/toplama kenar durumlarını, `RulesProviderIntegrationTests` (2)
+sağlayıcı fabrikasını kapsar. Motor değişse de sertifikasyon paketi aynı kalır.
+
+### 15.2.2 Unity çevrimiçi mod
+
+| Bileşen | Sorumluluk |
+| --- | --- |
+| `GameMode` (`TavlaAI`) | `Local` = mevcut çevrimdışı oyun; `Online` = sunucu yetkili |
+| `GameBootstrap.SetGameMode` | Çevrimiçi modda yerel zar/kup/yapay zeka döngüsünü kapatır, girişi kilitler |
+| `GameBootstrap.ApplyOnlineState` | Sunucu `BackgammonState`'ini `GameOrchestrator.LoadState` ile yükler; tahta yalnızca buradan güncellenir |
+| `GameBootstrap.OnlineMoveCommitted` | Oyuncunun tamamladığı `MoveSequence`'i köprüye verir |
+| `OnlineBoardAdapter` | Saf C#: `BoardStateDto`/`MoveDto` ↔ `BackgammonState`/`MoveSequence`. EditMode'da test edilir (13 test) |
+| `OnlineGameBridge` | `IOnlineGame` uygulaması: `BackgammonClient` + `Stage2Clients` sahibi, snapshot → `ApplyOnlineState`, hamle → `SubmitTurnAsync` |
+| `UnityDispatcher` | `IDispatcher` → `UnityMainThreadDispatcher.Enqueue` |
+| `MagicOnionBootstrap` | `[RuntimeInitializeOnLoadMethod(BeforeSceneLoad)]` + `GrpcChannelProviderHost.Initialize` + `YetAnotherHttpHandler { Http2Only = true }` |
+| `MagicOnionGeneratedClientInitializer` | `[MagicOnionClientGeneration]` — IL2CPP için zorunlu kaynak üreticisi |
+
+**Taşıma dikişi.** `ClientOptions.HttpHandlerFactory` (`Func<HttpMessageHandler>?`)
+Unity'nin `YetAnotherHttpHandler` örneğini enjekte etmesini sağlar;
+`Backgammon.Client` Unity'ye özel hiçbir tip görmez. `ConfigureHttpHandler` fabrikadan
+**sonra** çalışır (geliştirme sertifikası için). `ClientTransportTests` (3 test) bu
+dikişi doğrular.
+
+**Paket seti (doğrulanmış).** UPM: `com.cysharp.magiconion.client.unity` 7.11.0,
+`com.cysharp.yetanotherhttphandler` 1.10.0, `com.cysharp.unitask` 2.5.11,
+`com.github-glitchenzo.nugetforunity`. NuGet (`Assets/packages.config`, tam kapanış):
+`MagicOnion.Client` 7.11.0 + `Grpc.Net.Client`/`Grpc.Core.Api`/`Grpc.Net.Common` 2.57.0
++ `MessagePack` 3.1.12 + `System.IO.Pipelines` 8.0.0 + `Microsoft.NET.StringTools`
+17.11.4 (MessagePack'ın çalışma zamanı bağımlılığı) ve kalan transitifler.
+
+**Yeniden üretilebilirlik.** `scripts/unity/Sync-UnityPlugins.ps1` dört paylaşılan
+derlemeyi (`Contracts`, `Rules`, `Rules.TavlaAI`, `Client`) `Assets/Plugins/Managed`
+altına kopyalar ve motor deposunun kendi eklenti senkron betiğini çağırır. Elle
+kopyalama desteklenmez.
+
+**Ölçülen kanıt (2026-11-16).**
+
+| Doğrulama | Sonuç |
+| --- | --- |
+| `dotnet build Backgammon.slnx` | 0 uyarı, 0 hata |
+| `dotnet test` | **315/315 geçti** (34 s) |
+| Unity batchmode derleme | `TavlaAI.Online.dll` + `TavlaAI.Online.Tests.EditMode.dll` üretildi, 0 hata |
+| Unity EditMode testleri | **20/20 geçti** (13'ü `OnlineBoardAdapterTests`) |
+| Canlı açılış logu | `Game rules 'tavlaai-v1' active`, `Bot brain 'tavlaai-heuristic-pip-v1' active` |
+| Canlı uçtan uca maç | 30 tur, hepsi gerçek motor tarafından kabul edildi; bar girişi (`-1->22`), toplama (`5->0`), çift zar 4 adım dahil |
+| Taşıma | `http=HTTP/2 tls=Tls12 cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384` |
 ## 16. Riskler ve açık sorular
 
 | # | Risk / soru | Etki | Öneri |
@@ -695,7 +792,10 @@ tutulur (`Auth__SigningKey`, `Auth__DeviceIdPepper`), `appsettings.Production.js
 | R20 | ~~**`IContentFilter` yer tutucu**~~ → **kapatıldı** | `ProfanityContentFilter` üretimde (ADR-036); `Placeholder` yalnızca testlerde | Normalizasyon tabanlı eşleştirme + beyaz liste + `Chat:Filter:AdditionalTerms` (RUNBOOK §12.7). Terim listesi her mağaza başvurusu öncesi gözden geçirilmeli |
 | R21 | ~~**`Backgammon.Client` Aşama 2 hub'larını sarmalamıyor**~~ → **ÇÖZÜLDÜ (2026-11-16)**: `ChatClient`, `SocialClient`, `SpectatorClient`, `LeaderboardClient` ve `Stage2Clients` paketi eklendi; 24 sarmalayıcı testi yeşil | Yok | `ARCHITECTURE.md` §15.1, `UNITY_INTEGRATION.md` §7 |
 | R22 | **`TransportDiagnostics` bağlantı başına tek satır loglar**; 4096 kayıtla sınırlı | Uzun süreli yoğun trafikte teşhis kaydı düşebilir (yalnızca log, işlev kaybı yok) | Kabul edildi: teşhis amaçlı, `Information` seviyesinde; gürültü olursa `appsettings.Production.json` içinde `Backgammon.Server.Infrastructure.TransportDiagnostics` kategorisi `Warning`'e çekilir |
-
+| R23 | **Unity projesi sürüm kontrolünde değil** (`F:\Projects\Unity\Tavla3D`) | Unity tarafındaki değişiklikler geri alınamaz, kim yaptığı izlenemez | `scripts/unity/Sync-UnityPlugins.ps1` derlemeleri yeniden üretir; sahne/prefab/asmdef değişiklikleri için Unity projesinin bir git deposuna alınması önerilir. Bugün `manifest.json.bak` elle yedek olarak tutuluyor |
+| R24 | **`Assets/packages.config` tam kapanış olarak elle tutuluyor** (NuGetForUnity CLI transitif çözümleme yapmaz) | Yeni bir MagicOnion sürümünde bağımlılık listesi elle güncellenmeli | Sürüm yükseltmesinde `dotnet list package --include-transitive` ile kapanış yeniden üretilir; `UNITY_INTEGRATION.md` §3.2'de komut var |
+| R25 | **TavlaAI motoru henüz tamamlanmadı**; adaptör `BackgammonEngine`/`LegalMoveGenerator` API'sine bağlı | Motor API'si kırıcı biçimde değişirse adaptör derlenmez | Adaptör tek projedir (`Backgammon.Rules.TavlaAI`); kural kodu etkilenmez. `TAVLAI_ENGINE` kapısı sayesinde motor yoksa çözüm yine derlenir. Bot sezgiseldir (`heuristic-pip-v1`); eğitilmiş ağ `ITavlaAiPositionScorer` ile bağlanır |
+| R26 | **`MessagePack` Unity'de 3.1.12'ye sabit**; sunucuyla aynı olmalı | Sürüm kayması tel formatını bozar | `Assets/packages.config` ve `Directory.Packages.props` birlikte güncellenir; `ProtocolVersion` uyuşmazlığı `ProtocolVersionMismatch` ile reddedilir |
 ## 17. Kaynaklar
 
 - .NET 10 supported OS: <https://github.com/dotnet/core/blob/main/release-notes/10.0/supported-os.md>
