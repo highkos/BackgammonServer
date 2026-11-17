@@ -1923,3 +1923,31 @@ Restart-Service BackgammonServer
 > Yedek setinde `app` klasörü yoksa (yalnızca veri yedekleniyorsa) geri dönüş
 > için önceki `dotnet publish` çıktısını saklayın. `Backup-All.ps1` uygulama
 > ikilisini **kopyalamaz**; yalnızca veriyi yedekler.
+
+### 14.7 Tam maç doğrulama kaydı (2026-11-17, commit `e09b94b`)
+
+`e09b94b` (biten maçların kayıt tahliyesi düzeltmesi) canlıya alındıktan
+sonra, gerçek kurallarla (**tavlaai-v1** + **tavlaai-heuristic-pip-v1**)
+uçtan uca tam bir 5 puanlık bot maçı oynandı.
+
+| Kanıt | Değer |
+| --- | --- |
+| Maç kimliği | `m_741a365dca864ceb941731426ae615f7` |
+| Sonuç | `RESULT=PASS` — 90 hamle, 362 olay, 3 oyun |
+| Skor ilerlemesi | gammon 2-0 → tek 3-0 → gammon 5-0 |
+| Bitiş | `phase=Finished winner=White reason=CheckersBorneOff score=5-0` |
+| DB kaydı | `Phase=2 (Finished)`, `Winner=1 (White)`, `EndReason=1 (CheckersBorneOff)`, `ScoreWhite=5`, `ScoreBlack=0` |
+| Zar denetimi | `MatchDiceRolls` tablosunda 179 kayıt (her tur + açılış zarları) |
+| Puanlama | `RatingApplied=0` — `RateBotMatches=false` gereği bot maçı puanlanmaz |
+| Tahliye | `activeMatches=0` (FinishedRetentionSeconds=300 sonrası) |
+
+Ayrıca aynı oturumda **bağlantı kopma cezası** doğrulandı: sonda erken
+kapatıldığında 60 sn grace sonrası maç `DisconnectForfeit` ile bitti ve
+kayıt tahliye düzeltmesi çalıştı.
+
+> **Sonda yazarken dikkat:** `SubmitTurnAsync` döndüğünde sıra hâlâ
+> gönderende görünür — sıra değişimi ayrı bir `TurnStarted` yayınında gelir.
+> Gönderim döngüsünde `lastPlayedVersion` izleyin; yalnız
+> `StateVersion > lastPlayedVersion && Turn == ben && Dice.Remaining.Length > 0`
+> iken gönderin. `NotYourTurn`/`StaleStateVersion` alırsanız
+> `RequestSnapshotAsync()` çekip devam edin.
