@@ -1,9 +1,12 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Backgammon.Contracts.Dto;
 using Backgammon.Contracts.Protocol;
+using Backgammon.Rules;
+using Backgammon.Rules.Placeholder;
 using Backgammon.Server.Configuration;
 using Backgammon.Server.Infrastructure;
 using Backgammon.Server.Matches;
@@ -238,6 +241,192 @@ namespace Backgammon.Tests
                 15000);
 
             Assert.Equal(MatchPhase.Playing, session.Phase);
+
+            // The server-generated turn must not claim the player's own client
+            // sequence numbers.
+            var snapshot = await session.GetSnapshotAsync(White, CancellationToken.None);
+            Assert.Equal(0, snapshot.State.LastClientSeqWhite);
+        }
+
+        [Fact]
+        public async Task Begin_WithNoLegalMoves_AutoPassesTheTurn()
+        {
+            await using var db = TestDatabase.Create();
+            var builder = new SessionBuilder(db)
+                .WithRules(new BlockedEntryRules())
+                .WithDice((3, 4), (6, 1))
+                .With(o => o.NoMovePassDelayMs = 50);
+            await using var session = builder.Build();
+
+            await session.BeginAsync();
+
+            // White is on the bar against a closed home board: the server must pass
+            // the turn instead of waiting for the turn timer to forfeit white.
+            var next = await WaitForTurnAsync(session, CheckerColor.Black);
+
+            Assert.Equal(MatchPhase.Playing, session.Phase);
+            Assert.Equal(6, next.Dice!.Die1);
+            Assert.Equal(1, next.Dice.Die2);
+            Assert.NotEmpty(builder.Notifier.OfKind(MatchEventKind.TurnApplied));
+            Assert.Empty(builder.Notifier.OfKind(MatchEventKind.TurnTimedOut));
+            Assert.Empty(builder.Notifier.OfKind(MatchEventKind.PlayerForfeited));
+        }
+
+        [Fact]
+        public async Task SubmitTurn_AfterANoMovePass_IsNotSwallowedAsADuplicate()
+        {
+            await using var db = TestDatabase.Create();
+            var builder = new SessionBuilder(db)
+                .WithRules(new BarEntryBlockedRules())
+                .WithDice((5, 4), (6, 1), (6, 1))
+                .With(o => o.NoMovePassDelayMs = 50);
+            await using var session = builder.Build();
+
+            await session.BeginAsync();
+
+            // White cannot enter from the bar with (5,4), so the server passes the
+            // turn on white's behalf. The pass must not claim white's client
+            // sequence numbers.
+            var blackTurn = await WaitForTurnAsync(session, CheckerColor.Black);
+            Assert.Equal(0, blackTurn.LastClientSeqWhite);
+
+            // Black plays one checker so the turn comes back to white.
+            await session.SubmitTurnAsync(
+                Black,
+                Turn(blackTurn, 1, new MoveDto { From = 19, To = 20, Die = 1 }),
+                CancellationToken.None);
+
+            // White re-enters from the bar with the 6, using the client's first
+            // sequence number. A server-generated pass that had advanced the
+            // per-player sequence would swallow this as a duplicate.
+            var whiteTurn = await WaitForTurnAsync(session, CheckerColor.White);
+            var result = await session.SubmitTurnAsync(
+                White,
+                Turn(whiteTurn, 1, new MoveDto { From = BoardStateDto.FromBar, To = 18, Die = 6 }),
+                CancellationToken.None);
+
+            Assert.False(result.WasDuplicate);
+
+            var snapshot = await session.GetSnapshotAsync(White, CancellationToken.None);
+            Assert.Equal(4, snapshot.State.Board.WhiteOnBar);
+            Assert.Equal(CheckerColor.White, snapshot.State.Board.Points[18].Owner);
+            Assert.Equal(1, snapshot.State.Board.Points[18].Count);
+            Assert.Equal(1, snapshot.State.LastClientSeqWhite);
+            Assert.Equal(CheckerColor.Black, snapshot.State.Turn);
+        }
+
+        [Fact]
+        public async Task Begin_WithLegalMoves_DoesNotAutoPass()
+        {
+            await using var db = TestDatabase.Create();
+            await using var session = new SessionBuilder(db)
+                .WithDice((3, 4))
+                .With(o => o.NoMovePassDelayMs = 50)
+                .Build();
+
+            await session.BeginAsync();
+            await WaitForTurnAsync(session, CheckerColor.White);
+
+            // Far past the no-move pass delay: the turn must still be white's.
+            await Task.Delay(250);
+            var snapshot = await session.GetSnapshotAsync(White, CancellationToken.None);
+
+            Assert.Equal(MatchPhase.Playing, snapshot.State.Phase);
+            Assert.Equal(CheckerColor.White, snapshot.State.Turn);
+        }
+
+        [Fact]
+        public async Task Reconnect_WithNoLegalMoves_StillAutoPassesTheTurn()
+        {
+            await using var db = TestDatabase.Create();
+            await using var session = new SessionBuilder(db)
+                .WithRules(new BlockedEntryRules())
+                .WithDice((3, 4), (6, 1))
+                .With(o => o.NoMovePassDelayMs = 1500)
+                .Build();
+
+            await session.BeginAsync();
+            await WaitForTurnAsync(session, CheckerColor.White);
+            await session.JoinAsync(White, CancellationToken.None);
+            await session.JoinAsync(Black, CancellationToken.None);
+
+            // The disconnect cancels the pending no-move pass; the reconnect must
+            // schedule it again, otherwise the turn would hang until the timer.
+            await session.NotifyDisconnectedAsync(White);
+            await Wait.UntilAsync(() => IsPausedAsync(session), "the match paused");
+
+            await session.JoinAsync(White, CancellationToken.None);
+
+            var next = await WaitForTurnAsync(session, CheckerColor.Black);
+
+            Assert.Equal(MatchPhase.Playing, session.Phase);
+            Assert.Equal(6, next.Dice!.Die1);
+            Assert.Equal(1, next.Dice.Die2);
+        }
+
+        [Fact]
+        public async Task Reconnect_WhileBotIsOnTurn_ResumesTheBotTurn()
+        {
+            await using var db = TestDatabase.Create();
+            var bot = new HangingBotBrain();
+            var builder = new SessionBuilder(db)
+                .WithDice((3, 4), (6, 1))
+                .WithBot(bot)
+                .WithBlackBot()
+                .With(o => o.BotComputeTimeoutMs = 120000);
+            await using var session = builder.Build();
+
+            await session.BeginAsync();
+            var start = await WaitForTurnAsync(session, CheckerColor.White);
+            await session.JoinAsync(White, CancellationToken.None);
+            await session.JoinAsync(Black, CancellationToken.None);
+
+            // Hand the turn to the bot; it hangs inside ChooseTurnAsync.
+            await session.SubmitTurnAsync(White, Turn(start, 1, new MoveDto { From = 11, To = 8, Die = 3 }), CancellationToken.None);
+            await Wait.UntilAsync(() => bot.Calls > 0, "the bot started thinking");
+
+            // Disconnecting cancels the pending bot turn; the stale result of the
+            // already-running computation must be discarded after the reconnect.
+            await session.NotifyDisconnectedAsync(White);
+            await Wait.UntilAsync(() => IsPausedAsync(session), "the match paused");
+            bot.Release();
+
+            await session.JoinAsync(White, CancellationToken.None);
+
+            // The reconnect must schedule the bot turn again.
+            await Wait.UntilAsync(() => bot.Calls > 1, "the bot turn was scheduled again after the reconnect");
+            var next = await WaitForTurnAsync(session, CheckerColor.White);
+
+            Assert.Equal(MatchPhase.Playing, session.Phase);
+            Assert.Equal(3, next.Dice!.Die1);
+            Assert.Equal(4, next.Dice.Die2);
+        }
+
+        [Fact]
+        public async Task SubmitTurn_WhenTheGameEnds_ClearsTheRemainingDice()
+        {
+            await using var db = TestDatabase.Create();
+            var rules = new EndingOnDemandRules();
+            var builder = new SessionBuilder(db).WithDice((3, 4)).WithRules(rules);
+            await using var session = builder.Build();
+
+            await session.BeginAsync();
+            var start = await WaitForTurnAsync(session, CheckerColor.White);
+
+            // The move leaves one die unplayed, but it also ends the game: the
+            // broadcast state must not advertise playable dice on a terminal board.
+            rules.EndGame = true;
+            var result = await session.SubmitTurnAsync(
+                White,
+                Turn(start, 1, new MoveDto { From = 11, To = 8, Die = 3 }),
+                CancellationToken.None);
+
+            Assert.Empty(result.State.Dice!.Remaining);
+            await Wait.UntilAsync(() => session.Phase == MatchPhase.Finished, "the match finished");
+
+            var snapshot = await session.GetSnapshotAsync(White, CancellationToken.None);
+            Assert.Equal(CheckerColor.White, snapshot.State.Winner);
+            Assert.Equal(MatchEndReason.CheckersBorneOff, snapshot.State.EndReason);
         }
 
         [Fact]
@@ -438,6 +627,139 @@ namespace Backgammon.Tests
             Assert.Null(MatchRepository.DeserializeState(null));
             Assert.Null(MatchRepository.DeserializeState("   "));
             Assert.Null(MatchRepository.DeserializeState("{not json"));
+        }
+
+        /// <summary>
+        /// Delegates to the placeholder rules but starts white on the bar against a
+        /// fully closed black home board, so white has no legal move with any dice.
+        /// </summary>
+        private sealed class BlockedEntryRules : IGameRules
+        {
+            private readonly PlaceholderGameRules _inner = new PlaceholderGameRules();
+
+            public string Name => "blocked-entry";
+
+            public BoardStateDto CreateInitialBoard()
+            {
+                var board = _inner.CreateInitialBoard();
+
+                // White: 5 on the bar instead of the 5 checkers on point 18.
+                board.Points[18].Owner = CheckerColor.None;
+                board.Points[18].Count = 0;
+                board.WhiteOnBar = 5;
+
+                // Black: owns every white entry point (18..23).
+                foreach (var (point, count) in new[] { (18, 3), (19, 3), (20, 3), (21, 2), (22, 2), (23, 2) })
+                {
+                    board.Points[point].Owner = CheckerColor.Black;
+                    board.Points[point].Count = (sbyte)count;
+                }
+
+                foreach (var point in new[] { 5, 7, 12 })
+                {
+                    board.Points[point].Owner = CheckerColor.None;
+                    board.Points[point].Count = 0;
+                }
+
+                return board;
+            }
+
+            public IReadOnlyList<MoveDto> GetLegalMoves(
+                BoardStateDto board,
+                CheckerColor player,
+                IReadOnlyList<byte> remainingDice)
+                => _inner.GetLegalMoves(board, player, remainingDice);
+
+            public TurnApplicationResult ApplyTurn(
+                BoardStateDto board,
+                CheckerColor player,
+                IReadOnlyList<byte> dice,
+                IReadOnlyList<MoveDto> moves)
+                => _inner.ApplyTurn(board, player, dice, moves);
+
+            public MatchOutcome? EvaluateOutcome(BoardStateDto board)
+                => _inner.EvaluateOutcome(board);
+        }
+
+        /// <summary>
+        /// Delegates to the placeholder rules but starts white on the bar with black
+        /// owning the entry points 19..23 and point 18 left open. With dice (5,4)
+        /// white cannot enter; with a 6 white enters on point 18.
+        /// </summary>
+        private sealed class BarEntryBlockedRules : IGameRules
+        {
+            private readonly PlaceholderGameRules _inner = new PlaceholderGameRules();
+
+            public string Name => "bar-entry-blocked";
+
+            public BoardStateDto CreateInitialBoard()
+            {
+                var board = _inner.CreateInitialBoard();
+
+                // White: 5 on the bar instead of the 5 checkers on point 18.
+                board.Points[18].Owner = CheckerColor.None;
+                board.Points[18].Count = 0;
+                board.WhiteOnBar = 5;
+
+                // Black: owns every white entry point except 18.
+                foreach (var (point, count) in new[] { (19, 6), (20, 3), (21, 2), (22, 2), (23, 2) })
+                {
+                    board.Points[point].Owner = CheckerColor.Black;
+                    board.Points[point].Count = (sbyte)count;
+                }
+
+                foreach (var point in new[] { 5, 7, 12 })
+                {
+                    board.Points[point].Owner = CheckerColor.None;
+                    board.Points[point].Count = 0;
+                }
+
+                return board;
+            }
+
+            public IReadOnlyList<MoveDto> GetLegalMoves(
+                BoardStateDto board,
+                CheckerColor player,
+                IReadOnlyList<byte> remainingDice)
+                => _inner.GetLegalMoves(board, player, remainingDice);
+
+            public TurnApplicationResult ApplyTurn(
+                BoardStateDto board,
+                CheckerColor player,
+                IReadOnlyList<byte> dice,
+                IReadOnlyList<MoveDto> moves)
+                => _inner.ApplyTurn(board, player, dice, moves);
+
+            public MatchOutcome? EvaluateOutcome(BoardStateDto board)
+                => _inner.EvaluateOutcome(board);
+        }
+
+        /// <summary>Delegates to the placeholder rules but can end the game on demand.</summary>
+        private sealed class EndingOnDemandRules : IGameRules
+        {
+            private readonly PlaceholderGameRules _inner = new PlaceholderGameRules();
+
+            public string Name => "ending-on-demand";
+
+            public bool EndGame { get; set; }
+
+            public BoardStateDto CreateInitialBoard() => _inner.CreateInitialBoard();
+
+            public IReadOnlyList<MoveDto> GetLegalMoves(
+                BoardStateDto board,
+                CheckerColor player,
+                IReadOnlyList<byte> remainingDice)
+                => _inner.GetLegalMoves(board, player, remainingDice);
+
+            public TurnApplicationResult ApplyTurn(
+                BoardStateDto board,
+                CheckerColor player,
+                IReadOnlyList<byte> dice,
+                IReadOnlyList<MoveDto> moves)
+                => _inner.ApplyTurn(board, player, dice, moves);
+
+            public MatchOutcome? EvaluateOutcome(BoardStateDto board)
+                => EndGame ? new MatchOutcome(CheckerColor.White, 1) : _inner.EvaluateOutcome(board);
         }
 
         private static async Task<bool> IsPausedAsync(MatchSession session)

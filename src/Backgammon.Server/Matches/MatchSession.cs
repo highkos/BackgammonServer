@@ -331,6 +331,11 @@ namespace Backgammon.Server.Matches
                 _state.StateVersion++;
                 StartTurnTimer();
                 Broadcast(MatchEventKind.PlayerReconnected, message.PlayerId, includeState: true);
+
+                // The disconnect cancelled the pending bot turn / no-move pass; the
+                // current player's turn continuation must be scheduled again or the
+                // turn would hang until the timer expires.
+                ScheduleTurnContinuation();
             }
             else
             {
@@ -458,18 +463,25 @@ namespace Backgammon.Server.Matches
             }
 
             // Idempotency: a replayed ClientSeq returns the previous answer untouched.
-            var lastSeq = color == CheckerColor.White ? _state.LastClientSeqWhite : _state.LastClientSeqBlack;
-            if (submission.ClientSeq <= lastSeq)
+            // Server-generated turns (bot moves, no-move passes) are exempt: they carry
+            // the shared bot sequence counter, which is not comparable to the player's
+            // own counter. Honoring it here would poison the player's LastClientSeq and
+            // silently swallow every later client submission as a duplicate.
+            if (!message.IsServerGenerated)
             {
-                message.Complete(new TurnResultDto
+                var lastSeq = color == CheckerColor.White ? _state.LastClientSeqWhite : _state.LastClientSeqBlack;
+                if (submission.ClientSeq <= lastSeq)
                 {
-                    MatchId = MatchId,
-                    ClientSeq = submission.ClientSeq,
-                    StateVersion = _state.StateVersion,
-                    WasDuplicate = true,
-                    State = CloneState(),
-                });
-                return;
+                    message.Complete(new TurnResultDto
+                    {
+                        MatchId = MatchId,
+                        ClientSeq = submission.ClientSeq,
+                        StateVersion = _state.StateVersion,
+                        WasDuplicate = true,
+                        State = CloneState(),
+                    });
+                    return;
+                }
             }
 
             if (color != _state.Turn)
@@ -509,18 +521,33 @@ namespace Backgammon.Server.Matches
             _state.StateVersion++;
             if (color == CheckerColor.White)
             {
-                _state.LastClientSeqWhite = submission.ClientSeq;
+                if (!message.IsServerGenerated)
+                {
+                    _state.LastClientSeqWhite = submission.ClientSeq;
+                }
                 _consecutiveTimeoutsWhite = 0;
             }
             else
             {
-                _state.LastClientSeqBlack = submission.ClientSeq;
+                if (!message.IsServerGenerated)
+                {
+                    _state.LastClientSeqBlack = submission.ClientSeq;
+                }
                 _consecutiveTimeoutsBlack = 0;
             }
 
             if (_state.Dice is not null)
             {
                 _state.Dice.Remaining = result.RemainingDice.ToArray();
+            }
+
+            // A finished game has no playable dice left. Clear them before the state
+            // is persisted and broadcast so clients never see "moves pending" on a
+            // terminal board (the match phase stays Playing until the next game starts).
+            var outcome = _rules.EvaluateOutcome(_state.Board);
+            if (outcome is not null && _state.Dice is not null)
+            {
+                _state.Dice.Remaining = Array.Empty<byte>();
             }
 
             CancelTurnTimer();
@@ -539,7 +566,6 @@ namespace Backgammon.Server.Matches
             Broadcast(MatchEventKind.TurnApplied, message.PlayerId, includeState: true);
             message.Complete(turnResult);
 
-            var outcome = _rules.EvaluateOutcome(_state.Board);
             if (outcome is not null)
             {
                 await FinishGameAsync(outcome).ConfigureAwait(false);
@@ -622,7 +648,7 @@ namespace Backgammon.Server.Matches
                 Moves = message.Moves,
             };
 
-            var turn = new TurnMessage(message.PlayerId, submission);
+            var turn = new TurnMessage(message.PlayerId, submission, isServerGenerated: true);
             await HandleTurnAsync(turn).ConfigureAwait(false);
         }
 
@@ -689,11 +715,7 @@ namespace Backgammon.Server.Matches
 
             Broadcast(MatchEventKind.TurnStarted, null, includeState: true);
 
-            var currentPlayer = _state.Turn == CheckerColor.White ? _white : _black;
-            if (currentPlayer.IsBot)
-            {
-                ScheduleBotTurn(currentPlayer.PlayerId, _state.Turn, isAutoPass: false);
-            }
+            ScheduleTurnContinuation();
         }
 
         private async Task FinishGameAsync(MatchOutcome outcome)
@@ -834,6 +856,74 @@ namespace Backgammon.Server.Matches
             {
                 Interlocked.Increment(ref _graceBlackGeneration);
             }
+        }
+
+        /// <summary>
+        /// Schedules whatever must happen for the current player's turn: the bot's move
+        /// when the player is a bot, or an automatic pass when the player is a human who
+        /// has no legal move at all (e.g. on the bar against a closed home board).
+        /// </summary>
+        private void ScheduleTurnContinuation()
+        {
+            if (_state.Phase != MatchPhase.Playing || _state.IsPaused)
+            {
+                return;
+            }
+
+            var currentPlayer = _state.Turn == CheckerColor.White ? _white : _black;
+            if (currentPlayer.IsBot)
+            {
+                ScheduleBotTurn(currentPlayer.PlayerId, _state.Turn, isAutoPass: false);
+            }
+            else if (HasNoLegalMoves())
+            {
+                ScheduleNoMovePass(currentPlayer.PlayerId);
+            }
+        }
+
+        /// <summary>True when the player on turn cannot play any of the remaining dice.</summary>
+        private bool HasNoLegalMoves()
+        {
+            var dice = _state.Dice?.Remaining;
+            if (dice is null || dice.Length == 0)
+            {
+                return false;
+            }
+
+            return _rules.GetLegalMoves(_state.Board, _state.Turn, dice).Count == 0;
+        }
+
+        /// <summary>
+        /// Passes the current turn for a human player who has no legal move. The empty
+        /// turn travels the normal <see cref="BotTurnMessage"/> path so every guard
+        /// (generation, phase, pause, state version, turn) applies, and
+        /// <see cref="HandleTurnAsync"/> validates it like any other submission.
+        /// </summary>
+        private void ScheduleNoMovePass(string playerId)
+        {
+            var generation = Interlocked.Increment(ref _botTimerGeneration);
+            var expectedVersion = _state.StateVersion;
+            var clientSeq = Interlocked.Increment(ref _botClientSeq);
+            var delayMs = _options.NoMovePassDelayMs;
+            var token = _shutdown.Token;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (delayMs > 0)
+                    {
+                        await Task.Delay(delayMs, token).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                _channel.Writer.TryWrite(
+                    new BotTurnMessage(playerId, Array.Empty<MoveDto>(), expectedVersion, clientSeq, generation));
+            });
         }
 
         private void ScheduleBotTurn(string playerId, CheckerColor color, bool isAutoPass)

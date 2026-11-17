@@ -129,6 +129,14 @@ namespace Backgammon.Server.Configuration
         [Range(0, 60000)]
         public int BotDelayMs { get; set; } = 1200;
 
+        /// <summary>
+        /// Delay before the server automatically passes a turn whose player has no legal
+        /// move at all (e.g. on the bar against a closed home board), in milliseconds.
+        /// Gives the player time to see the rolled dice before the turn passes.
+        /// </summary>
+        [Range(0, 60000)]
+        public int NoMovePassDelayMs { get; set; } = 1500;
+
         /// <summary>Hard cap on how long a bot may compute a turn, in milliseconds.</summary>
         [Range(100, 120000)]
         public int BotComputeTimeoutMs { get; set; } = 10000;

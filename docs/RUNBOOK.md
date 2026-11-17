@@ -1951,3 +1951,48 @@ kayıt tahliye düzeltmesi çalıştı.
 > `StateVersion > lastPlayedVersion && Turn == ben && Dice.Remaining.Length > 0`
 > iken gönderin. `NotYourTurn`/`StaleStateVersion` alırsanız
 > `RequestSnapshotAsync()` çekip devam edin.
+
+### 14.8 Auto-pass sıra zehirlenmesi düzeltmesi (2026-11-17)
+
+**Belirti (canlıda yakalandı):** Sunucu, hamlesi olmayan insan oyuncu için
+otomatik pas yaptıktan sonra o oyuncu bir daha hamle gönderemiyordu. Her
+gönderim sessizce `WasDuplicate=true` ile yutuluyor, 30 sn sonra
+`TurnTimeout` → `Forfeit` ile maç kaybediliyordu.
+
+**Kök neden:** `ScheduleNoMovePass` ve `ScheduleBotTurn` paylaşılan
+`_botClientSeq` sayacını kullanıyordu ve `HandleTurnAsync` bu değeri
+oyuncunun `LastClientSeqWhite/Black` alanına yazıyordu. İnsanın kendi
+istemci sayacı (1, 2, 3…) zehirlenmiş değerden küçük kaldığı için tüm
+sonraki gönderimler idempotency kontrolünde "tekrar" sayılıyordu.
+
+**Düzeltme:** `TurnMessage.IsServerGenerated` bayrağı eklendi.
+`HandleBotTurnAsync` sunucu üretimli turları `isServerGenerated: true` ile
+kurar; `HandleTurnAsync` bu turlarda hem idempotency kontrolünü hem de
+`LastClientSeq*` güncellemesini atlar. Sunucu üretimli turlar istemci
+tekrarı olamaz (generation + `ExpectedStateVersion` + sıra korumaları var).
+
+**Regresyon testleri:** `SubmitTurn_AfterANoMovePass_IsNotSwallowedAsADuplicate`
+ve `TurnTimeout_AutoPassPlaysForThePlayer` içindeki `LastClientSeqWhite == 0`
+assert'i. Düzeltme geri alındığında iki test de `Expected: 0, Actual: 1` ile
+başarısız olur (doğrulandı).
+
+**Canlı doğrulama (2026-11-17 18:40, `m_6c8cc0fcb6ae43839c5c92b0976fb921`):**
+
+| Kanıt | Değer |
+| --- | --- |
+| Sonuç | `RESULT=PASS` — 59 tur, 253 olay, 108 sn |
+| Auto-pass | 4 kez gözlendi, hepsi ~1520 ms (`NoMovePassDelayMs=1500`) |
+| Auto-pass sonrası gönderim | 4/4 kabul edildi (v25→v30, v49→v54, v57→v62, v69→v74) |
+| Duplicate | 0 |
+| Bitiş | `phase=Finished winner=White reason=CheckersBorneOff score=5-0` |
+| DB maç satırı | `Phase=2`, `Winner=1`, `EndReason=1`, `StateVersion=254`, `ScoreWhite=5` |
+| **`LastClientSeqWhite`** | **59** — prob'un gönderdiği tur sayısıyla birebir |
+| **`LastClientSeqBlack`** | **0** — bot artık insan sayacına yazmıyor |
+| İnsan seq aralığı | 1..59, boşluksuz monotonik |
+| Taşıma | `http=HTTP/2 tls=Tls13 cipher=TLS_AES_256_GCM_SHA384` |
+
+> **Dağıtım notu:** `dotnet publish` **`-r win-x64 --self-contained false`**
+> ile çalıştırılmalıdır. RID verilmezse tüm platformların native SQLite
+> kütüphaneleri çıktıya girer (167 dosya / 66 MB yerine 145 dosya / 35 MB,
+> zip 28.6 MB yerine 13.1 MB).
+

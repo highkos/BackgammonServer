@@ -66,15 +66,25 @@ namespace Backgammon.Server.Matches
 
     internal sealed class TurnMessage : MatchMessage<TurnResultDto>
     {
-        public TurnMessage(string playerId, TurnSubmissionDto submission)
+        public TurnMessage(string playerId, TurnSubmissionDto submission, bool isServerGenerated = false)
         {
             PlayerId = playerId;
             Submission = submission;
+            IsServerGenerated = isServerGenerated;
         }
 
         public string PlayerId { get; }
 
         public TurnSubmissionDto Submission { get; }
+
+        /// <summary>
+        /// True when the submission originates from the server itself (a bot turn or a
+        /// no-move pass) rather than from a client. Server-generated turns carry the
+        /// shared bot sequence counter, which is not comparable to a player's own
+        /// counter, so they must neither consult nor advance the per-player
+        /// idempotency sequence.
+        /// </summary>
+        public bool IsServerGenerated { get; }
     }
 
     internal sealed class LeaveMessage : MatchMessage<MatchSnapshotDto>
