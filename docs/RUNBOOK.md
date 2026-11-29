@@ -1796,7 +1796,42 @@ Invoke-Command -Session $s -ScriptBlock {
 }
 ```
 
-### 13.7 Log ve disk
+### 13.7 Tek komutla dağıtım ve WinRM IP kısıtı
+
+`scripts\deploy\Deploy-Live.ps1` §13.3–§13.5 adımlarını tek komutta yapar:
+yayınlar, `models\` ve `onnxruntime.dll` dosyalarının pakette olduğunu doğrular,
+paketler, WinRM ile kopyalar, servisi yeniden başlatır, `/health` ve açılış
+logundaki `Bot brain` satırını kontrol eder. Veritabanı dosyalarına dokunmaz.
+
+```powershell
+.\scripts\deploy\Deploy-Live.ps1 -Credential (Get-Credential Administrator)
+```
+
+> **WinRM IP kısıtı.** Canlı sunucuda `BG-WinRM-5985-AdminOnly` kuralı yalnızca
+> tek bir yönetici IP'sine izin verir (§2.9). İnternet servis sağlayıcısı dinamik
+> IP veriyorsa adres değişir ve WinRM **sessizce kapanır**:
+>
+> ```
+> New-PSSession : ... WinRM işlemi tamamlayamıyor ...
+> Test-NetConnection 192.227.177.143 -Port 5985   # False
+> ```
+>
+> Bu bir sunucu arızası değildir; gRPC (5002) ve RDP (3389) açık kalır. Çözüm:
+> yeni IP'yi kurala ekleyin (sunucuya RDP ile bağlanıp):
+>
+> ```powershell
+> $ip = (Invoke-RestMethod 'https://api.ipify.org?format=json').ip
+> Set-NetFirewallRule -DisplayName 'BG-WinRM-5985-AdminOnly' `
+>     -RemoteAddress $ip
+> Get-NetFirewallRule -DisplayName 'BG-WinRM-5985-AdminOnly' |
+>     Get-NetFirewallAddressFilter
+> ```
+>
+> Alternatif olarak kuralı bir CIDR bloğuna (`31.206.124.0/23` gibi) açın; tek
+> IP'den daha az bakım gerektirir ama saldırı yüzeyini büyütür. Tercih edilen
+> yöntem, dağıtım öncesi IP'yi güncellemektir.
+
+### 13.8 Log ve disk
 
 - Serilog günlük dosya, gün başına yeni dosya, 14 gün saklama.
 - `C:\BackgammonServer\logs` büyümesi izlenmeli; tek C: sürücüsü ~37 GB boş.
@@ -1805,7 +1840,7 @@ Invoke-Command -Session $s -ScriptBlock {
   `appsettings.Production.json` içinde
   `"Backgammon.Server.Infrastructure.TransportDiagnostics": "Warning"` yapın.
 
-### 13.8 Servis yönetimi
+### 13.9 Servis yönetimi
 
 ```powershell
 Get-Service BackgammonServer
