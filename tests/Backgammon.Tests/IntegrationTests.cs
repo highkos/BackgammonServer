@@ -144,6 +144,65 @@ namespace Backgammon.Tests
         }
 
         [Fact]
+        public async Task RejoiningWithAFreshClient_IsNotTreatedAsAReplay()
+        {
+            var context = NewContext(nameof(RejoiningWithAFreshClient_IsNotTreatedAsAReplay));
+            var (a, b) = await MatchSetup.PairAsync(_fixture.Server, context, "rejoin");
+
+            var mover = a.Snapshot!.YouAreWhite ? a : b;
+            var opponent = mover == a ? b : a;
+            var autoOpponent = new AutoPlayer(opponent);
+
+            VirtualPlayer? rejoined = null;
+            try
+            {
+                autoOpponent.Start();
+
+                var snapshot = await MatchSetup.WaitForMyTurnAsync(mover, TimeSpan.FromSeconds(30));
+                var moves = new AutoPlayer(mover).ChooseTurn(snapshot.State.Board, mover.MyColor, snapshot.State.Dice!.Remaining);
+                var first = await mover.Client.SubmitTurnAsync(moves.ToArray());
+                Assert.False(first.WasDuplicate);
+
+                var matchId = snapshot.State.MatchId;
+                var deviceId = mover.DeviceId;
+                var name = mover.Name;
+
+                // Leaving the app destroys the client instance, and with it the sequence counter.
+                await mover.Client.CloseAsync();
+                await mover.DisposeAsync();
+
+                // A brand new client with the same device identity rejoins the same match.
+                rejoined = new VirtualPlayer(name, deviceId, _fixture.Server.ServerAddress, context.Log);
+                await rejoined.ConnectAsync();
+                var recovered = await rejoined.Client.JoinMatchAsync(matchId);
+                Assert.Equal(matchId, recovered.State.MatchId);
+
+                var turn = await MatchSetup.WaitForMyTurnAsync(rejoined, TimeSpan.FromSeconds(60));
+                var versionBefore = turn.State.StateVersion;
+                var nextMoves = new AutoPlayer(rejoined).ChooseTurn(turn.State.Board, rejoined.MyColor, turn.State.Dice!.Remaining);
+                var second = await rejoined.Client.SubmitTurnAsync(nextMoves.ToArray());
+
+                Assert.False(second.WasDuplicate);
+                Assert.True(
+                    second.State.StateVersion > versionBefore,
+                    "The turn must advance the board instead of rewinding it (was "
+                    + versionBefore + ", now " + second.State.StateVersion + ")");
+            }
+            finally
+            {
+                await autoOpponent.StopAsync();
+
+                if (rejoined is not null)
+                {
+                    await rejoined.DisposeAsync();
+                }
+
+                await a.DisposeAsync();
+                await b.DisposeAsync();
+            }
+        }
+
+        [Fact]
         public async Task BotFallback_PairsWithABotAfterTheTimeout()
         {
             var context = NewContext(nameof(BotFallback_PairsWithABotAfterTheTimeout));

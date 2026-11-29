@@ -289,6 +289,7 @@ namespace Backgammon.Client
             lock (_stateLock)
             {
                 _snapshot = snapshot;
+                SeedClientSeq(snapshot.State, snapshot.YouAreWhite);
             }
 
             Dispatch(() => _game.OnMatchStarted(snapshot));
@@ -307,6 +308,7 @@ namespace Backgammon.Client
             lock (_stateLock)
             {
                 _snapshot = fresh;
+                SeedClientSeq(fresh.State, fresh.YouAreWhite);
             }
 
             return fresh;
@@ -504,6 +506,7 @@ namespace Backgammon.Client
             lock (_stateLock)
             {
                 _snapshot = snapshot;
+                SeedClientSeq(snapshot.State, snapshot.YouAreWhite);
             }
 
             Log("Session recovered for match " + active.MatchId + " at version " + snapshot.State.StateVersion + ".");
@@ -846,8 +849,46 @@ namespace Backgammon.Client
                 if (state.StateVersion >= _snapshot.State.StateVersion)
                 {
                     _snapshot.State = state;
+                    SeedClientSeq(state, _snapshot.YouAreWhite);
                 }
             }
+        }
+
+        /// <summary>
+        /// Raises the client sequence counter to the sequence the server already accepted
+        /// for this seat.
+        /// </summary>
+        /// <remarks>
+        /// A client instance starts its counter at zero. After leaving and re-entering a
+        /// match a brand new instance would therefore submit <c>ClientSeq = 1</c> while the
+        /// server has already accepted, say, 12. The server treats anything at or below the
+        /// accepted sequence as a replay and answers with the pre-move state, so the board
+        /// appears to rewind and every later submission is swallowed the same way. Seeding
+        /// from the snapshot keeps the counter monotonic across client instances.
+        /// </remarks>
+        private void SeedClientSeq(MatchStateDto? state, bool youAreWhite)
+        {
+            if (state is null)
+            {
+                return;
+            }
+
+            long accepted = youAreWhite ? state.LastClientSeqWhite : state.LastClientSeqBlack;
+            if (accepted <= 0)
+            {
+                return;
+            }
+
+            long current;
+            do
+            {
+                current = Interlocked.Read(ref _clientSeq);
+                if (current >= accepted)
+                {
+                    return;
+                }
+            }
+            while (Interlocked.CompareExchange(ref _clientSeq, accepted, current) != current);
         }
 
         private void SetState(ConnectionState state)
@@ -944,6 +985,7 @@ namespace Backgammon.Client
                         matchEvent.State.StateVersion >= _owner._snapshot.State.StateVersion)
                     {
                         _owner._snapshot.State = matchEvent.State;
+                        _owner.SeedClientSeq(matchEvent.State, _owner._snapshot.YouAreWhite);
                     }
 
                     snapshot = _owner._snapshot;
