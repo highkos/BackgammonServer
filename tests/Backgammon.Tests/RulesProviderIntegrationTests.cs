@@ -21,7 +21,20 @@ namespace Backgammon.Tests
             });
 
             Assert.Contains("Game rules 'tavlaai-v1' active", server.Output);
+            Assert.Contains("Bot brain 'tavlaai-onnx-search", server.Output);
+        }
+
+        [Fact]
+        public async Task Server_FallsBackToTheHeuristicBotWhenTheModelIsMissing()
+        {
+            await using var server = await ServerHarness.StartAsync(new Dictionary<string, string>
+            {
+                ["Rules__Provider"] = "TavlaAI",
+                ["Rules__ModelPath"] = "models/does-not-exist.onnx",
+            });
+
             Assert.Contains("Bot brain 'tavlaai-heuristic-pip-v1' active", server.Output);
+            Assert.Contains("the neural network is NOT in use", server.Output);
         }
 
         [Fact]

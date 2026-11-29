@@ -15,6 +15,11 @@
 	<DefineConstants>$(DefineConstants);TAVLAI_ENGINE</DefineConstants>
   </PropertyGroup>
 
+  <!-- The ONNX bot parity suite needs the inference layer on top of the engine. -->
+  <PropertyGroup Condition="'$(TavlaAIEngineAvailable)' == 'true' AND '$(TavlaAIInferenceAvailable)' == 'true'">
+	<DefineConstants>$(DefineConstants);TAVLAI_ONNX</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
 	<ProjectReference Include="..\..\src\Backgammon.Contracts\Backgammon.Contracts.csproj" />
 	<ProjectReference Include="..\..\src\Backgammon.Rules\Backgammon.Rules.csproj" />

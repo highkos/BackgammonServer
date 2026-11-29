@@ -936,6 +936,7 @@ namespace Backgammon.Server.Matches
             var delayMs = isAutoPass ? 0 : _options.BotDelayMs;
             var computeTimeoutMs = _options.BotComputeTimeoutMs;
             var token = _shutdown.Token;
+            var matchContext = CreateBotMatchContext();
 
             _ = Task.Run(async () =>
             {
@@ -949,7 +950,15 @@ namespace Backgammon.Server.Matches
 
                     using var computeCts = CancellationTokenSource.CreateLinkedTokenSource(token);
                     computeCts.CancelAfter(computeTimeoutMs);
-                    var chosen = await _bot.ChooseTurnAsync(board, color, dice, _rules, computeCts.Token).ConfigureAwait(false);
+
+                    // The offline client evaluates positions with a match-aware evaluator, so the
+                    // bot must see the score too or it would pick different moves.
+                    var chosen = _bot is IMatchAwareBotBrain matchAware
+                        ? await matchAware.ChooseTurnAsync(board, color, dice, _rules, matchContext, computeCts.Token)
+                                      .ConfigureAwait(false)
+                        : await _bot.ChooseTurnAsync(board, color, dice, _rules, computeCts.Token)
+                                   .ConfigureAwait(false);
+
                     moves = chosen?.ToArray() ?? Array.Empty<MoveDto>();
                 }
                 catch (OperationCanceledException)
@@ -969,6 +978,21 @@ namespace Backgammon.Server.Matches
         private void CancelBotTimer()
         {
             Interlocked.Increment(ref _botTimerGeneration);
+        }
+
+        /// <summary>
+        /// Snapshot of the match context the bot needs to evaluate a position the same way the
+        /// offline client does. Only the score and the target are read by the brain.
+        /// </summary>
+        private MatchStateDto CreateBotMatchContext()
+        {
+            return new MatchStateDto
+            {
+                MatchId = MatchId,
+                StateVersion = _state.StateVersion,
+                Score = new[] { _state.Score[0], _state.Score[1] },
+                TargetPoints = _state.TargetPoints,
+            };
         }
 
         private void CancelAllTimers()

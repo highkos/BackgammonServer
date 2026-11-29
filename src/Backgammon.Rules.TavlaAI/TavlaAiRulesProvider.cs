@@ -54,6 +54,19 @@ namespace Backgammon.Rules.TavlaAI
 #endif
         }
 
+        /// <summary>True when the ONNX inference layer was compiled in.</summary>
+        public static bool IsOnnxAvailable
+        {
+            get
+            {
+#if TAVLAI_ONNX
+                return true;
+#else
+                return false;
+#endif
+            }
+        }
+
         /// <summary>Creates the TavlaAI bot.</summary>
         /// <exception cref="NotSupportedException">The engine was not available at build time.</exception>
         public static IBotBrain CreateBot()
@@ -63,6 +76,50 @@ namespace Backgammon.Rules.TavlaAI
 #else
             throw new NotSupportedException(UnavailableMessage);
 #endif
+        }
+
+        /// <summary>
+        /// Creates the bot that plays like the offline client: the ONNX policy/value network
+        /// driven by <c>BackgammonSearch</c> at the production depth.
+        /// </summary>
+        /// <param name="modelPath">Path to the ONNX model. May be null or missing.</param>
+        /// <param name="bearoffPath">Optional path to the one-sided bearoff database.</param>
+        /// <param name="fallbackReason">Set to a human-readable reason when the heuristic bot is returned instead.</param>
+        /// <returns>
+        /// A <see cref="TavlaAiSearchBotBrain"/> when the model loads, otherwise the heuristic
+        /// <see cref="TavlaAiBotBrain"/>. The bot never fails to be created, so a missing or
+        /// corrupt model degrades the opponent instead of breaking the match.
+        /// </returns>
+        /// <exception cref="NotSupportedException">The engine was not available at build time.</exception>
+        public static IBotBrain CreateBot(string? modelPath, string? bearoffPath, out string? fallbackReason)
+        {
+            fallbackReason = null;
+
+#if TAVLAI_ONNX
+            if (string.IsNullOrWhiteSpace(modelPath))
+            {
+                fallbackReason = "No ONNX model path configured (Rules:ModelPath).";
+            }
+            else if (!System.IO.File.Exists(modelPath))
+            {
+                fallbackReason = "ONNX model not found at '" + modelPath + "'.";
+            }
+            else
+            {
+                try
+                {
+                    return new TavlaAiSearchBotBrain(modelPath!, bearoffPath);
+                }
+                catch (Exception ex)
+                {
+                    fallbackReason = "ONNX model '" + modelPath + "' could not be loaded: " + ex.Message;
+                }
+            }
+#else
+            fallbackReason = "Backgammon.Inference was not available at build time.";
+#endif
+
+            return CreateBot();
         }
     }
 }

@@ -32,4 +32,14 @@
 	<InternalsVisibleTo Include="Backgammon.Tests" />
   </ItemGroup>
 
+  <!--
+	The bot plays with the same ONNX model and bearoff database the offline client uses, so
+	the online and offline opponents are the same player. Both files are copied next to the
+	executable; Rules:ModelPath / Rules:BearoffPath point at them.
+  -->
+  <ItemGroup>
+	<Content Include="models\model.onnx" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+	<Content Include="models\bearoff1_v1.bin" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

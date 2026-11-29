@@ -22,12 +22,24 @@
 	<DefineConstants>$(DefineConstants);TAVLAI_ENGINE</DefineConstants>
   </PropertyGroup>
 
+  <!--
+	TAVLAI_ONNX is defined only when both the engine and the inference layer are present.
+	Without it the project still compiles and the server falls back to the heuristic bot.
+  -->
+  <PropertyGroup Condition="'$(TavlaAIEngineAvailable)' == 'true' AND '$(TavlaAIInferenceAvailable)' == 'true'">
+	<DefineConstants>$(DefineConstants);TAVLAI_ONNX</DefineConstants>
+  </PropertyGroup>
+
   <ItemGroup>
 	<ProjectReference Include="..\Backgammon.Rules\Backgammon.Rules.csproj" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(TavlaAIEngineAvailable)' == 'true'">
 	<ProjectReference Include="$(TavlaAIEngineProject)" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TavlaAIEngineAvailable)' == 'true' AND '$(TavlaAIInferenceAvailable)' == 'true'">
+	<ProjectReference Include="$(TavlaAIInferenceProject)" />
   </ItemGroup>
 
   <!--
@@ -40,6 +52,12 @@
 	<Compile Remove="TavlaAiBotBrain.cs" />
 	<Compile Remove="ITavlaAiPositionScorer.cs" />
 	<Compile Remove="HeuristicPositionScorer.cs" />
+  </ItemGroup>
+
+  <!-- The ONNX brain needs Backgammon.Inference on top of the engine. -->
+  <ItemGroup Condition="'$(TavlaAIEngineAvailable)' != 'true' OR '$(TavlaAIInferenceAvailable)' != 'true'">
+	<Compile Remove="TavlaAiSearchBotBrain.cs" />
+	<Compile Remove="PolicyValueAdapter.cs" />
   </ItemGroup>
 
 </Project>

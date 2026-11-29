@@ -1724,13 +1724,25 @@ Beklenen satırlar:
 ```
 Content filter 'profanity-mask' active with 77 terms (0 configured, 10 whitelisted).
 Game rules 'tavlaai-v1' active (provider TavlaAI).
-Bot brain 'tavlaai-heuristic-pip-v1' active (provider TavlaAI).
+Bot brain 'tavlaai-onnx-search-d1-v15' active (provider TavlaAI).
 Seeded 3 chat room(s).
 Now listening on: https://[::]:5002
 Now listening on: http://localhost:5003
 Application started. Hosting environment: Production; Content root path: C:\BackgammonServer
 Evicted finished match m_...   (maç bittikten Match:FinishedRetentionSeconds sonra)
 ```
+
+> **ONNX modeli dağıtılmadıysa** log şu uyarıyı verir ve bot sezgisel beyne düşer:
+>
+> ```
+> warn: Bot brain 'tavlaai-heuristic-pip-v1' active (provider TavlaAI) but the neural network is NOT in use: model file 'C:\BackgammonServer\models\model.onnx' was not found. The online opponent will play differently from the offline client.
+> ```
+>
+> Bu durumda `C:\BackgammonServer\models\model.onnx` (630 287 B) ve
+> `C:\BackgammonServer\models\bearoff1_v1.bin` (2 496 208 B) dosyalarının
+> yerinde olduğunu doğrulayın. `robocopy` bu klasörü de kopyalar; `models\`
+> klasörü publish çıktısında **bulunmak zorundadır** (`Backgammon.Server.csproj`
+> içinde `Content` + `CopyToPublishDirectory`).
 
 Sağlık kontrolü (sunucu üzerinde):
 
@@ -1821,7 +1833,7 @@ Aşama 4'ten itibaren sunucu iki kural kümesinden birini çalıştırabilir. Se
 | Değer | Nerede | Ne çalışır |
 | --- | --- | --- |
 | `Placeholder` | `appsettings.json` (geliştirme) | `PlaceholderGameRules` + rastgele bot |
-| `TavlaAI` | `appsettings.Production.json` (canlı) | Gerçek motor (`tavlaai-v1`) + sezgisel bot (`tavlaai-heuristic-pip-v1`) |
+| `TavlaAI` | `appsettings.Production.json` (canlı) | Gerçek motor (`tavlaai-v1`) + ONNX aramalı bot (`tavlaai-onnx-search-d1-v15`) |
 
 ### 14.1 Açılış doğrulaması
 
@@ -1830,7 +1842,7 @@ log satırları:
 
 ```
 Game rules 'tavlaai-v1' active (provider TavlaAI).
-Bot brain 'tavlaai-heuristic-pip-v1' active (provider TavlaAI).
+Bot brain 'tavlaai-onnx-search-d1-v15' active (provider TavlaAI).
 ```
 
 Bilinmeyen veya kullanılamayan sağlayıcı açılışı **durdurur**:
@@ -1893,7 +1905,7 @@ ve `-SkipEngine` anahtarları vardır.
 | `dotnet publish src\Backgammon.Server -c Release -r win-x64 --self-contained false` | 145 dosya |
 | Servis durduruldu, `robocopy /E` ile `C:\BackgammonServer` üzerine yazıldı (`*.db*` hariç) | `robocopy exit=3` (kopyalandı + fazlalıklar) |
 | Servis başlatıldı | `Running` |
-| Açılış logu | `Game rules 'tavlaai-v1' active`, `Bot brain 'tavlaai-heuristic-pip-v1' active`, `Seeded 3 chat room(s).`, `Now listening on: https://[::]:5002` |
+| Açılış logu | `Game rules 'tavlaai-v1' active`, `Bot brain 'tavlaai-onnx-search-d1-v15' active`, `Seeded 3 chat room(s).`, `Now listening on: https://[::]:5002` |
 | Canlı uçtan uca sonda | 30 tur, hepsi kabul; bar girişi (`-1->22`), toplama (`5->0`), çift zar 4 adım |
 | Taşıma kanıtı | `Connection ... from ::ffff:31.206.125.4: http=HTTP/2 tls=Tls12 cipher=TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384` |
 
@@ -1902,7 +1914,7 @@ Sondanın çalıştırılması (geliştirme makinesinde, geçici proje):
 ```powershell
 # C:\Temp\bg-live-probe2 — Backgammon.Client + Backgammon.Rules.TavlaAI referansları
 dotnet run -c Release
-# beklenen: LOGIN ok protocol=2 ... RULES=tavlaai-v1 BOT=tavlaai-heuristic-pip-v1 ... RESULT=PASS
+# beklenen: LOGIN ok protocol=2 ... RULES=tavlaai-v1 BOT=tavlaai-onnx-search-d1-v15 ... RESULT=PASS
 ```
 
 ### 14.6 Geri alma
@@ -1927,7 +1939,7 @@ Restart-Service BackgammonServer
 ### 14.7 Tam maç doğrulama kaydı (2026-11-17, commit `e09b94b`)
 
 `e09b94b` (biten maçların kayıt tahliyesi düzeltmesi) canlıya alındıktan
-sonra, gerçek kurallarla (**tavlaai-v1** + **tavlaai-heuristic-pip-v1**)
+sonra, gerçek kurallarla (**tavlaai-v1** + **tavlaai-onnx-search-d1-v15**)
 uçtan uca tam bir 5 puanlık bot maçı oynandı.
 
 | Kanıt | Değer |

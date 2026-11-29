@@ -435,8 +435,23 @@ static IBotBrain CreateBotBrain(IServiceProvider services)
                 "Rules:Provider is 'TavlaAI' but " + TavlaAiRulesProvider.UnavailableMessage);
         }
 
-        var bot = TavlaAiRulesProvider.CreateBot();
-        logger.LogInformation("Bot brain '{Name}' active (provider TavlaAI).", bot.Name);
+        var bot = TavlaAiRulesProvider.CreateBot(
+            ResolveContentPath(services, options.ModelPath),
+            ResolveContentPath(services, options.BearoffPath),
+            out var fallbackReason);
+
+        if (fallbackReason != null)
+        {
+            logger.LogWarning(
+                "Bot brain '{Name}' active (provider TavlaAI) but the neural network is NOT in use: {Reason} " +
+                "The online opponent will play differently from the offline client.",
+                bot.Name, fallbackReason);
+        }
+        else
+        {
+            logger.LogInformation("Bot brain '{Name}' active (provider TavlaAI, ONNX search).", bot.Name);
+        }
+
         return bot;
     }
 
@@ -447,6 +462,22 @@ static IBotBrain CreateBotBrain(IServiceProvider services)
 
     throw new InvalidOperationException(
         $"Unknown Rules:Provider '{options.Provider}'. Use 'TavlaAI' or 'Placeholder'.");
+}
+
+static string? ResolveContentPath(IServiceProvider services, string? path)
+{
+    if (string.IsNullOrWhiteSpace(path))
+    {
+        return null;
+    }
+
+    if (System.IO.Path.IsPathRooted(path))
+    {
+        return path;
+    }
+
+    var environment = services.GetRequiredService<IHostEnvironment>();
+    return System.IO.Path.Combine(environment.ContentRootPath, path);
 }
 
 static void InitializeDatabase(WebApplication app)

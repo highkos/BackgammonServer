@@ -97,6 +97,19 @@ namespace Backgammon.Server.Configuration
         /// been available at build time.
         /// </summary>
         public string Provider { get; set; } = "Placeholder";
+
+        /// <summary>
+        /// Path to the ONNX policy/value model the bot plays with. Relative paths are resolved
+        /// against the content root. When the file is missing the bot falls back to the
+        /// heuristic scorer and logs a warning; it never fails the match.
+        /// </summary>
+        public string? ModelPath { get; set; } = "models/model.onnx";
+
+        /// <summary>
+        /// Optional path to the one-sided bearoff database. When present the bot uses exact
+        /// bearoff values, exactly like the offline client.
+        /// </summary>
+        public string? BearoffPath { get; set; } = "models/bearoff1_v1.bin";
     }
 
     public sealed class MatchOptions

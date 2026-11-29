@@ -430,6 +430,35 @@ namespace Backgammon.Tests
         }
 
         [Fact]
+        public async Task SubmitTurn_WhenTheGameEnds_AddsThePointsExactlyOnce()
+        {
+            await using var db = TestDatabase.Create();
+            var rules = new EndingOnDemandRules();
+            var builder = new SessionBuilder(db)
+                .WithDice((3, 4))
+                .WithRules(rules)
+                .With(o => o.TargetPoints = 1);
+            await using var session = builder.Build();
+
+            await session.BeginAsync();
+            var start = await WaitForTurnAsync(session, CheckerColor.White);
+
+            rules.EndGame = true;
+            await session.SubmitTurnAsync(
+                White,
+                Turn(start, 1, new MoveDto { From = 11, To = 8, Die = 3 }),
+                CancellationToken.None);
+
+            await Wait.UntilAsync(() => session.Phase == MatchPhase.Finished, "the match finished");
+
+            // Regression: the winning game used to be scored twice (once by the game-end
+            // handler and once by the match-end handler), so a 1-point win showed 2.
+            var snapshot = await session.GetSnapshotAsync(White, CancellationToken.None);
+            Assert.Equal(1, snapshot.State.Score[0]);
+            Assert.Equal(0, snapshot.State.Score[1]);
+        }
+
+        [Fact]
         public async Task SlowBot_DoesNotBlockDisconnectOrTimeoutHandling()
         {
             await using var db = TestDatabase.Create();

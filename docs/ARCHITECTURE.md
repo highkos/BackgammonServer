@@ -696,32 +696,89 @@ Backgammon.Rules      Backgammon.Rules.TavlaAI   ← TEK buluşma noktası
 | `ITavlaAiPositionScorer` | Eğitilmiş ağ için **dikiş**: `Score(AfterStateList, index, perspective)` |
 | `HeuristicPositionScorer` | `heuristic-pip-v1`: pip × 10, blot × −6, rakip blot × +2, toplanan pul × 30, bardaki pul × −40, terminal bonus 1000 |
 | `TavlaAiBotBrain` | `IBotBrain`. `GenerateAfterStates` → en yüksek puanlı diziyi `MoveDto[]`'ye çevirir; pas için boş dizi |
-| `TavlaAiRulesProvider` | Sunucu giriş noktası: `ProviderName = "TavlaAI"`, `IsAvailable`, `CreateRules()`, `CreateBot()` |
+| `TavlaAiSearchBotBrain` | `IMatchAwareBotBrain`. **Çevrimdışı istemcinin birebir aynısı:** `BackgammonSearch` (depth 1) + `MatchAwareEvaluator` → `BearoffAwareEvaluator` → `OnnxPolicyValueEvaluator` |
+| `PolicyValueAdapter` | `IPositionEvaluator` + `IPolicyEvaluator` → `IPolicyValueEvaluator` köprüsü (istemcideki `Backgammon.UI.PolicyValueAdapter`'ın kopyası; `Backgammon.UI` sunucudan referans edilemez) |
+| `TavlaAiRulesProvider` | Sunucu giriş noktası: `ProviderName = "TavlaAI"`, `IsAvailable`, `IsOnnxAvailable`, `CreateRules()`, `CreateBot()`, `CreateBot(modelPath, bearoffPath, out fallbackReason)` |
 
 **Derleme kapısı.** `Directory.Build.props`:
 
 ```xml
 <TavlaAIEngineProject Condition="'$(TavlaAIEngineProject)' == ''">..\TavlaAI_Project\Backgammon.Core\Backgammon.Core.csproj</TavlaAIEngineProject>
 <TavlaAIEngineAvailable Condition="Exists('$(TavlaAIEngineProject)')">true</TavlaAIEngineAvailable>
+<TavlaAIInferenceProject Condition="'$(TavlaAIInferenceProject)' == ''">..\TavlaAI_Project\Backgammon.Inference\Backgammon.Inference.csproj</TavlaAIInferenceProject>
+<TavlaAIInferenceAvailable Condition="Exists('$(TavlaAIInferenceProject)')">true</TavlaAIInferenceAvailable>
 ```
 
 `TavlaAIEngineAvailable != true` iken `TAVLAI_ENGINE` sabiti tanımlanmaz ve motoru
-kullanan 5 dosya `<Compile Remove>` ile derlemeden çıkarılır. Böylece motor deposu
-olmayan bir makinede `dotnet build Backgammon.slnx` yine başarılı olur; üretimde
-`Rules:Provider=TavlaAI` istenirse `ValidateRules` açılışı durdurur.
+kullanan 5 dosya `<Compile Remove>` ile derlemeden çıkarılır. `TAVLAI_ONNX` ise
+**yalnızca** motor ve çıkarım katmanı birlikte varsa tanımlanır; yoksa
+`TavlaAiSearchBotBrain` ve `PolicyValueAdapter` derlemeden çıkar ve sunucu
+heuristik beyne düşer. Böylece motor deposu olmayan bir makinede
+`dotnet build Backgammon.slnx` yine başarılı olur; üretimde `Rules:Provider=TavlaAI`
+istenirse `ValidateRules` açılışı durdurur.
 
 **Sağlayıcı seçimi.** `Rules:Provider` = `Placeholder` (geliştirme) / `TavlaAI`
 (üretim). Açılış logu:
 
 ```
 Game rules 'tavlaai-v1' active (provider TavlaAI).
-Bot brain 'tavlaai-heuristic-pip-v1' active (provider TavlaAI).
+Bot brain 'tavlaai-onnx-search-d1-v15' active (provider TavlaAI, ONNX search).
+```
+
+Model bulunamaz veya yüklenemezse açılış **durmaz**, uyarı loglanır ve heuristik
+beyin devreye girer:
+
+```
+Bot brain 'tavlaai-heuristic-pip-v1' active (provider TavlaAI) but the neural network is NOT in use: ONNX model not found at '...'. The online opponent will play differently from the offline client.
 ```
 
 **Sertifikasyon.** `TavlaAiRulesConformanceTests : GameRulesConformanceTests`
 (30 test) motoru `IGameRules` sözleşmesine karşı doğrular; `TavlaAiAdapterTests`
-(15) eşleme/zar/toplama kenar durumlarını, `RulesProviderIntegrationTests` (2)
-sağlayıcı fabrikasını kapsar. Motor değişse de sertifikasyon paketi aynı kalır.
+(15) eşleme/zar/toplama kenar durumlarını, `RulesProviderIntegrationTests` (3)
+sağlayıcı fabrikasını ve model-yokken-geri-düşme davranışını, `TavlaAiOnnxBotTests`
+(9) ise ONNX beyninin yasal/deterministik hamle ürettiğini kapsar. Motor değişse de
+sertifikasyon paketi aynı kalır.
+
+### 15.2.3 Çevrimiçi ve çevrimdışı yapay zekâ paritesi
+
+**Sorun.** Sunucu botu `HeuristicPositionScorer` (pip sayımı) kullanıyordu; çevrimdışı
+istemci ise `OnnxPolicyValueEvaluator` + `BackgammonSearch` kullanıyordu. Aynı oyuncu
+iki farklı rakip görüyordu.
+
+**Çözüm.** `TavlaAiSearchBotBrain`, çevrimdışı `GameOrchestrator.EnsureChain()`
+zincirinin **birebir aynısını** kurar:
+
+```
+BackgammonSearch.Search(state, SearchSettings.Default /* DepthPly = 1 */, ...)
+   └─ MatchAwareEvaluator        (maç oyununda; MET + HeuristicOutcomeDistributionEvaluator)
+        └─ PolicyValueAdapter
+             └─ BearoffAwareEvaluator   (bearoff DB varsa)
+                  └─ OnnxPolicyValueEvaluator
+                       └─ OnnxModelHandle  (models/model.onnx)
+```
+
+| Parite noktası | Sunucu | Çevrimdışı |
+| --- | --- | --- |
+| Model dosyası | `models/model.onnx` (630 287 B, SHA256 `A324D7AB…591A51`) | `StreamingAssets/models/model.onnx` (aynı dosya) |
+| Bearoff DB | `models/bearoff1_v1.bin` | `StreamingAssets/bearoff/bearoff1_v1.bin` (aynı dosya) |
+| Arama | `SearchSettings.Default`, `DepthPly = 1` | `SearchSettings.Default`, `DepthPly = 1` |
+| Değerlendirici zinciri | `MatchAware` → `BearoffAware` → `ONNX` | aynı |
+| Maç bağlamı | `MatchStateDto.Score` + `TargetPoints` → `state.whiteScore/blackScore/matchLength` | `BackgammonState` alanları |
+| Determinizm | Aynı girdi → aynı hamle (`TavlaAiOnnxBrain_IsDeterministic`) | aynı |
+
+**Eşzamanlılık.** `OnnxModelHandle` paylaşılabilir, ancak `OnnxPolicyValueEvaluator`
+(IoBinding havuzu) ve `SearchWorkspace` değildir. `TavlaAiSearchBotBrain` bu yüzden
+tek bir `SemaphoreSlim` ile bot sıralarını serileştirir. Depth 1'de bir tur ~0,1 s;
+`Match:BotComputeTimeoutMs` yine üst sınırı koyar.
+
+**Maç bağlamı taşıma.** `IMatchAwareBotBrain` (`IBotBrain`'i genişletir, additive)
+`ChooseTurnAsync(..., MatchStateDto match, ...)` ekler. `MatchSession.ScheduleBotTurn`
+botu bu arayüz için kontrol eder, yoksa eski imzaya düşer. Böylece `IBotBrain`
+sözleşmesi ve Unity istemcisi değişmez.
+
+**Geri düşme.** Model yoksa/bozuksa `TavlaAiRulesProvider.CreateBot` heuristik beyne
+döner ve `fallbackReason` döndürür; `Program.CreateBotBrain` bunu **uyarı** olarak
+loglar. Maç asla model yüzünden düşmez.
 
 ### 15.2.2 Unity çevrimiçi mod
 

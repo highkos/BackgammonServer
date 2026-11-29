@@ -1299,3 +1299,47 @@ kaynaklanan gerçek bir hatayı ortaya çıkardı: sahne kaldırıldığında g�
 yok ediliyor, `RefreshViews()` yok edilmiş `RectTransform`'a dokunup
 `MissingReferenceException` fırlatıyordu. `Update()` ve `RefreshViews()` artık
 `BoardView == null` kontrolüyle erken çıkıyor (risk R28 kapandı).
+## ADR-040 — Sunucu botu çevrimdışı istemciyle aynı ONNX aramasını kullanır
+
+**Bağlam.** Sunucu botu (`TavlaAiBotBrain`) `HeuristicPositionScorer` ile oynuyordu:
+pip sayımı + blot cezası, tek katmanlı after-state taraması, sinir ağı yok. Çevrimdışı
+istemci ise `OnnxPolicyValueEvaluator` + `BackgammonSearch` (depth 1) + `MatchAwareEvaluator`
+zincirini kullanıyordu. Kullanıcı aynı hesapta iki farklı rakip gördüğünü bildirdi
+("server üzerinden oynadığım AI ile offline oynadığım AI farklı mı?").
+
+**Karar.** Sunucu, çevrimdışı istemcinin **birebir aynı** değerlendirici zincirini ve
+arama ayarlarını kullanır:
+
+- Yeni `TavlaAiSearchBotBrain : IMatchAwareBotBrain` — `BackgammonSearch.Search` +
+  `MatchAwareEvaluator` → `PolicyValueAdapter` → `BearoffAwareEvaluator` →
+  `OnnxPolicyValueEvaluator` → `OnnxModelHandle`.
+- `SearchSettings.Default` (`DepthPly = 1`) — çevrimdışıyla aynı. Depth 2 p95 4,5 s
+  olduğu için sunucu bütçesine (2 s) sığmıyor; ikisi de depth 1 kaldığı sürece parite korunur.
+- Model ve bearoff DB sunucuya **kopyalanır** (`src/Backgammon.Server/models/`), tek
+  kaynak Unity `StreamingAssets`'tir. Aynı bayt'lar → aynı hamleler.
+- `IMatchAwareBotBrain` (`IBotBrain`'i genişletir) maç skorunu beyne taşır; `MatchSession`
+  bu arayüzü kontrol eder, yoksa eski imzaya düşer. `IBotBrain` ve Unity istemcisi değişmez.
+- `Backgammon.Inference` referansı `TAVLAI_ONNX` koşullu sabitiyle eklenir; çıkarım
+  katmanı yoksa proje yine derlenir ve sunucu heuristik beyne düşer.
+
+**Neden `Backgammon.UI.PolicyValueAdapter` kopyalandı?** `Backgammon.UI` Unity'ye bakan
+bir kütüphanedir ve sunucudan referans edilemez. Adaptör 40 satır, durumsuz ve saf;
+sarmaladığı kural kodu hâlâ tek paylaşılan `Backgammon.Core` derlemesidir. Kural kodu
+kopyalanmadı, yalnızca iki arayüz arasındaki tip köprüsü.
+
+**Eşzamanlılık.** `OnnxModelHandle` paylaşılabilir; `OnnxPolicyValueEvaluator` (IoBinding
+havuzu) ve `SearchWorkspace` paylaşılamaz. Beyin tek bir `SemaphoreSlim` ile bot turlarını
+serileştirir. Depth 1'de tur ~0,1 s; `Match:BotComputeTimeoutMs` üst sınırı korur.
+
+**Geri düşme.** Model yoksa/bozuksa açılış durmaz: `CreateBot` heuristik beyne döner,
+`Program.CreateBotBrain` bunu **uyarı** olarak loglar ("the neural network is NOT in use").
+Sessiz fark oluşmasın diye log her açılışta yazılır.
+
+**Sonuç.** Çevrimiçi ve çevrimdışı rakip aynı oyuncu. `TavlaAiOnnxBotTests` (9 test)
+modelin dağıtıldığını, beynin yasal/deterministik hamle ürettiğini, girdi tahtasını
+mutasyona uğratmadığını ve model yokken heuristiğe düştüğünü doğrular.
+`RulesProviderIntegrationTests` açılış logunu doğrular.
+
+**Maliyet.** Sunucu çıktısına `Microsoft.ML.OnnxRuntime` 1.23.2 + `onnxruntime.dll`
+(win-x64) ve 2,4 MB bearoff DB eklenir. Yayın boyutu ~+15 MB. Karşılığında tek bir
+yapay zekâ davranışı olur.

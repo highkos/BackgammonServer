@@ -34,4 +34,16 @@
 	<TavlaAIEngineAvailable Condition="Exists('$(TavlaAIEngineProject)')">true</TavlaAIEngineAvailable>
 	<TavlaAIEngineAvailable Condition="'$(TavlaAIEngineAvailable)' == ''">false</TavlaAIEngineAvailable>
   </PropertyGroup>
+
+  <!--
+	Location of the ONNX inference layer (Backgammon.Inference). The server bot uses it so
+	that the online opponent is the same neural-network search the offline client runs.
+	Same override rules as the engine path above.
+  -->
+  <PropertyGroup>
+	<TavlaAIInferenceProject Condition="'$(TavlaAIInferenceProject)' == '' AND '$(TAVLAI_INFERENCE_PROJECT)' != ''">$(TAVLAI_INFERENCE_PROJECT)</TavlaAIInferenceProject>
+	<TavlaAIInferenceProject Condition="'$(TavlaAIInferenceProject)' == ''">$(MSBuildThisFileDirectory)..\TavlaAI_Project\Backgammon.Inference\Backgammon.Inference.csproj</TavlaAIInferenceProject>
+	<TavlaAIInferenceAvailable Condition="Exists('$(TavlaAIInferenceProject)')">true</TavlaAIInferenceAvailable>
+	<TavlaAIInferenceAvailable Condition="'$(TavlaAIInferenceAvailable)' == ''">false</TavlaAIInferenceAvailable>
+  </PropertyGroup>
 </Project>
