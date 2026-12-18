@@ -307,6 +307,10 @@ yapılırsa, bekleyen küp teklifi yoksa sunucu hemen zar atar ve `TurnStarted` 
 bekleyen teklif yanıtlanana kadar zar atılmaz. Bekleyen küp cevabı sırasında mod değişimi,
 teklifin hangi zar modunda yanıtlanacağını değiştirmez.
 
+Mod değişimi AI'ın tur sürümünü artırabilir; sunucu AI sonucunu tahta ve kalan zar
+değişmediyse mevcut sürümle kabul edip turu sürdürür. İstemci mod değiştirme
+çağrılarını eşzamanlı göndermemeli; son tercihi sıradaki isteğe taşımalıdır.
+
 **Tel sözleşmesi uyarısı.** StreamingHub metodu sunucuda yoksa çağrı
 `Unimplemented: StreamingHub method '<id>' is not found` ile döner. Bu, istemcinin yeni
 sunucuyu beklediği anlamına gelir; sunucu dağıtılmadan yeni metotlar kullanılamaz.

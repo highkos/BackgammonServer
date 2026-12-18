@@ -839,6 +839,96 @@ namespace Backgammon.Tests
                 => EndGame ? new MatchOutcome(CheckerColor.White, 1) : _inner.EvaluateOutcome(board);
         }
 
+        [Fact]
+        public async Task SetAutoRoll_WhileBotIsThinking_DoesNotStallTheBotTurn()
+        {
+            await using var db = TestDatabase.Create();
+            var bot = new HangingPlaceholderBotBrain();
+            await using var session = new SessionBuilder(db)
+                .WithDice((3, 4), (6, 1))
+                .WithBot(bot)
+                .WithBlackBot()
+                .With(o =>
+                {
+                    o.BotComputeTimeoutMs = 120000;
+                    o.PreRollCubeWindowSeconds = 0;
+                })
+                .Build();
+
+            await session.BeginAsync();
+            var start = await WaitForTurnAsync(session, CheckerColor.White);
+            await session.SubmitTurnAsync(
+                White,
+                Turn(start, 1, new MoveDto { From = 11, To = 8, Die = 3 }),
+                CancellationToken.None);
+            await Wait.UntilAsync(() => bot.Calls > 0, "the bot started thinking");
+
+            var thinking = await session.GetSnapshotAsync(White, CancellationToken.None);
+            Assert.Equal(CheckerColor.Black, thinking.State.Turn);
+            await session.SetAutoRollAsync(White, thinking.State.StateVersion, false, CancellationToken.None);
+            bot.Release();
+
+            MatchStateDto? next = null;
+            await Wait.UntilAsync(
+                async () =>
+                {
+                    next = (await session.GetSnapshotAsync(White, CancellationToken.None)).State;
+                    return next.Turn == CheckerColor.White && next.AwaitingRoll;
+                },
+                "the bot finished its turn after the roll-mode change");
+
+            Assert.Equal(MatchPhase.Playing, next!.Phase);
+            Assert.Null(next.Dice);
+            Assert.False(next.AutoRoll);
+        }
+
+        [Fact]
+        public async Task SetAutoRoll_TwiceWhileBotIsThinking_AppliesTheMoveOnlyOnce()
+        {
+            await using var db = TestDatabase.Create();
+            var bot = new HangingPlaceholderBotBrain();
+            await using var session = new SessionBuilder(db)
+                .WithDice((3, 4), (6, 1))
+                .WithBot(bot)
+                .WithBlackBot()
+                .With(o =>
+                {
+                    o.BotComputeTimeoutMs = 120000;
+                    o.PreRollCubeWindowSeconds = 0;
+                })
+                .Build();
+
+            await session.BeginAsync();
+            var start = await WaitForTurnAsync(session, CheckerColor.White);
+            await session.SubmitTurnAsync(
+                White,
+                Turn(start, 1, new MoveDto { From = 11, To = 8, Die = 3 }),
+                CancellationToken.None);
+            await Wait.UntilAsync(() => bot.Calls > 0, "the bot started thinking");
+
+            var thinking = await session.GetSnapshotAsync(White, CancellationToken.None);
+            var switched = await session.SetAutoRollAsync(White, thinking.State.StateVersion, false, CancellationToken.None);
+            Assert.Equal(CheckerColor.Black, switched.Turn);
+            Assert.False(switched.AwaitingRoll);
+
+            await session.SetAutoRollAsync(White, switched.StateVersion, true, CancellationToken.None);
+            bot.Release();
+
+            MatchStateDto? next = null;
+            await Wait.UntilAsync(
+                async () =>
+                {
+                    next = (await session.GetSnapshotAsync(White, CancellationToken.None)).State;
+                    return next.Turn == CheckerColor.White && next.Dice is not null;
+                },
+                "the bot finished after the settings-only version change");
+
+            Assert.Equal(1, bot.Calls);
+            Assert.NotNull(next!.Dice);
+            Assert.True(next.AutoRoll);
+            Assert.False(next.AwaitingRoll);
+        }
+
         private static async Task<bool> IsPausedAsync(MatchSession session)
         {
             var snapshot = await session.GetSnapshotAsync(White, CancellationToken.None).ConfigureAwait(false);

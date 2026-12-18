@@ -145,13 +145,22 @@ namespace Backgammon.Server.Matches
 
     internal sealed class BotTurnMessage : MatchMessage
     {
-        public BotTurnMessage(string playerId, MoveDto[] moves, int expectedStateVersion, long clientSeq, long generation)
+        public BotTurnMessage(
+            string playerId,
+            MoveDto[] moves,
+            int expectedStateVersion,
+            long clientSeq,
+            long generation,
+            BoardStateDto? board = null,
+            byte[]? dice = null)
         {
             PlayerId = playerId;
             Moves = moves ?? Array.Empty<MoveDto>();
             ExpectedStateVersion = expectedStateVersion;
             ClientSeq = clientSeq;
             Generation = generation;
+            Board = board;
+            Dice = dice ?? Array.Empty<byte>();
         }
 
         public string PlayerId { get; }
@@ -163,6 +172,11 @@ namespace Backgammon.Server.Matches
         public long ClientSeq { get; }
 
         public long Generation { get; }
+
+        /// <summary>Position captured before computation; distinguishes setting changes from game changes.</summary>
+        public BoardStateDto? Board { get; }
+
+        public byte[] Dice { get; }
     }
 
     internal sealed class AbortMessage : MatchMessage

@@ -303,6 +303,54 @@ namespace Backgammon.Tests.Support
         }
     }
 
+    /// <summary>A bot that waits once, then delegates to the complete-turn placeholder bot.</summary>
+    internal sealed class HangingPlaceholderBotBrain : IBotBrain
+    {
+        private readonly TaskCompletionSource<bool> _release =
+            new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _calls;
+
+        public string Name => "hanging-placeholder";
+
+        public int Calls => Volatile.Read(ref _calls);
+
+        public void Release() => _release.TrySetResult(true);
+
+        public async Task<IReadOnlyList<MoveDto>> ChooseTurnAsync(
+            BoardStateDto board,
+            CheckerColor player,
+            IReadOnlyList<byte> dice,
+            IGameRules rules,
+            CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _calls);
+            await _release.Task.ConfigureAwait(false);
+            var chosen = new List<MoveDto>();
+            var working = board.Clone();
+            var remaining = new List<byte>(dice);
+            while (remaining.Count > 0)
+            {
+                var legal = rules.GetLegalMoves(working, player, remaining);
+                if (legal.Count == 0)
+                {
+                    break;
+                }
+
+                var applied = rules.ApplyTurn(working, player, remaining, new[] { legal[0] });
+                if (!applied.IsValid)
+                {
+                    throw new InvalidOperationException("The test bot selected an invalid move.");
+                }
+
+                chosen.Add(legal[0]);
+                working = applied.Board;
+                remaining = new List<byte>(applied.RemainingDice);
+            }
+
+            return chosen;
+        }
+    }
+
     /// <summary>A bot brain that never answers, used to prove the channel is not blocked.</summary>
     internal sealed class HangingBotBrain : IBotBrain
     {

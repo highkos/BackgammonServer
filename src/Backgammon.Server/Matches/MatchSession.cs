@@ -1074,8 +1074,15 @@ namespace Backgammon.Server.Matches
 
             if (message.ExpectedStateVersion != _state.StateVersion)
             {
-                _log.LogDebug("Discarding stale bot turn for match {MatchId}.", MatchId);
-                return;
+                // Roll-mode changes do not change the position the bot evaluated. Accept that
+                // result against the current version; HandleTurnAsync still validates every move.
+                // A real board/dice change must take the normal stale-version rejection path.
+                var sameDice = DiceEqual(_state.Dice?.Remaining, message.Dice);
+                if (message.Board is null || !BoardEqual(_state.Board, message.Board) || !sameDice)
+                {
+                    _log.LogDebug("Discarding stale bot turn for match {MatchId}.", MatchId);
+                    return;
+                }
             }
 
             var color = ColorOf(message.PlayerId);
@@ -1088,7 +1095,7 @@ namespace Backgammon.Server.Matches
             {
                 MatchId = MatchId,
                 ClientSeq = message.ClientSeq,
-                ExpectedStateVersion = message.ExpectedStateVersion,
+                ExpectedStateVersion = _state.StateVersion,
                 Moves = message.Moves,
             };
 
@@ -1939,6 +1946,8 @@ namespace Backgammon.Server.Matches
         /// </summary>
         private void ScheduleForcedTurn(string playerId, MoveDto[] moves)
         {
+            var board = _state.Board.Clone();
+            var dice = _state.Dice?.Remaining?.ToArray() ?? Array.Empty<byte>();
             var generation = Interlocked.Increment(ref _botTimerGeneration);
             var expectedVersion = _state.StateVersion;
             var clientSeq = Interlocked.Increment(ref _botClientSeq);
@@ -1961,7 +1970,7 @@ namespace Backgammon.Server.Matches
                 }
 
                 _channel.Writer.TryWrite(
-                    new BotTurnMessage(playerId, captured, expectedVersion, clientSeq, generation));
+                    new BotTurnMessage(playerId, captured, expectedVersion, clientSeq, generation, board, dice));
             });
         }
 
@@ -2014,6 +2023,8 @@ namespace Backgammon.Server.Matches
         /// </summary>
         private void ScheduleNoMovePass(string playerId)
         {
+            var board = _state.Board.Clone();
+            var dice = _state.Dice?.Remaining?.ToArray() ?? Array.Empty<byte>();
             var generation = Interlocked.Increment(ref _botTimerGeneration);
             var expectedVersion = _state.StateVersion;
             var clientSeq = Interlocked.Increment(ref _botClientSeq);
@@ -2035,7 +2046,7 @@ namespace Backgammon.Server.Matches
                 }
 
                 _channel.Writer.TryWrite(
-                    new BotTurnMessage(playerId, Array.Empty<MoveDto>(), expectedVersion, clientSeq, generation));
+                    new BotTurnMessage(playerId, Array.Empty<MoveDto>(), expectedVersion, clientSeq, generation, board, dice));
             });
         }
 
@@ -2084,7 +2095,7 @@ namespace Backgammon.Server.Matches
                     moves = Array.Empty<MoveDto>();
                 }
 
-                _channel.Writer.TryWrite(new BotTurnMessage(playerId, moves, expectedVersion, clientSeq, generation));
+                _channel.Writer.TryWrite(new BotTurnMessage(playerId, moves, expectedVersion, clientSeq, generation, board, dice));
             });
         }
 
@@ -2135,6 +2146,47 @@ namespace Backgammon.Server.Matches
         // ---------------------------------------------------------------------
         // Helpers
         // ---------------------------------------------------------------------
+
+        private static bool BoardEqual(BoardStateDto left, BoardStateDto right)
+        {
+            if (left.Points.Length != right.Points.Length ||
+                left.WhiteOnBar != right.WhiteOnBar ||
+                left.BlackOnBar != right.BlackOnBar ||
+                left.WhiteBorneOff != right.WhiteBorneOff ||
+                left.BlackBorneOff != right.BlackBorneOff)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < left.Points.Length; i++)
+            {
+                if (left.Points[i].Owner != right.Points[i].Owner ||
+                    left.Points[i].Count != right.Points[i].Count)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static bool DiceEqual(byte[]? left, byte[] right)
+        {
+            if (left is null || left.Length != right.Length)
+            {
+                return false;
+            }
+
+            for (var i = 0; i < left.Length; i++)
+            {
+                if (left[i] != right[i])
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
 
         private CheckerColor ColorOf(string playerId)
         {

@@ -1804,3 +1804,32 @@ RUNBOOK'taki genel SMB/DCOM kurtarma örneği dağıtım adımlarını içermiyo
 TavlaAI ve ONNX hamle/küp ağları aktif, boş RAM 598 MB ve maç kurtarma canlıda
 doğrulandı. Yeniden üretilebilir komutlar ve ölçümler RUNBOOK §13.7.1–13.7.2'de
 bulunur; gizli bilgi içermez.
+
+---
+
+## ADR-056 — Zar modu değişirken AI turunun kaybolmaması
+
+**Durum:** Kabul edildi. **Bağlam:** Otomatik/manuel zar birkaç kez değiştirildiğinde
+AI hamle yapmıyor, tur zaman aşımıyla bitiyor ve istemci `StaleStateVersion` alıyordu.
+
+**Kök nedenler.**
+
+1. `SetAutoRollAsync` ayar değişikliğinde `StateVersion` artar. Bu sırada hesaplanan
+   `BotTurnMessage`, eski `ExpectedStateVersion` taşıdığı için sessizce atılıyordu;
+   yeni AI hesaplaması planlanmıyordu.
+2. Unity `PushAutoRollAsync` çağrıları uçuş sırasında serbestti. Art arda tıklamalar
+   aynı sürümle birden fazla istek gönderip gereksiz `StaleStateVersion` üretebiliyordu.
+
+**Kararlar.**
+
+- Bot mesajı hesaplanan **tahta ve kalan zarın** kopyasını taşır. Sürüm değişmişse,
+  yalnız bu iki değer hâlâ aynıysa sonuç mevcut sürümle normal hamle doğrulamasından
+  geçirilir. Tahta/zar değişmişse eski sonuç reddedilir; kural güvenliği zayıflatılmaz.
+- Unity mod istekleri tek uçuşlu yapılır; son tercih kuyrukta tutulur ve istek
+  tamamlanınca güncel `BackgammonClient` sürümüyle gönderilir. Bağlantı değişince
+  bekleyen işlem temizlenir.
+
+**Doğrulama.** AI düşünürken tek ve art arda mod değişimleri için iki yeni regresyon
+testi eklendi. Zar/küp/maç oturumu **66/66**, gerçek istemci-sunucu entegrasyonu
+**17/17**, tam Release paketi **390/390** geçer. Unity köprüsü mevcut Unity
+kurulumunda hatasız derlendi; komut satırı test çalıştırıcısı sonuç XML'i üretmedi.
