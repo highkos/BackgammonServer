@@ -72,6 +72,12 @@ namespace Backgammon.Contracts.Protocol
         OpponentDisconnected = 4008,
         /// <summary>The submitted dice do not match the dice the server rolled.</summary>
         DiceMismatch = 4009,
+        /// <summary>The doubling cube may not be offered in the current position.</summary>
+        CubeNotAllowed = 4010,
+        /// <summary>There is no pending cube offer to answer.</summary>
+        NoPendingCubeOffer = 4011,
+        /// <summary>The side is not waiting for a manual roll (auto-roll is on, or dice are already out).</summary>
+        RollNotRequired = 4012,
 
         // ---- 5xxx: quick chat (Stage 1) ---------------------------------------
         /// <summary>The quick-chat identifier is not in the catalogue.</summary>

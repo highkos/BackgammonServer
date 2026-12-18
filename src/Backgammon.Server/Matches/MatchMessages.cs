@@ -175,6 +175,114 @@ namespace Backgammon.Server.Matches
         public MatchEndReason Reason { get; }
     }
 
+    internal sealed class RollDiceMessage : MatchMessage<MatchStateDto>
+    {
+        public RollDiceMessage(string playerId, int expectedStateVersion)
+        {
+            PlayerId = playerId;
+            ExpectedStateVersion = expectedStateVersion;
+        }
+
+        public string PlayerId { get; }
+
+        public int ExpectedStateVersion { get; }
+    }
+
+    internal sealed class ResignMessage : MatchMessage<MatchStateDto>
+    {
+        public ResignMessage(string playerId, int expectedStateVersion)
+        {
+            PlayerId = playerId;
+            ExpectedStateVersion = expectedStateVersion;
+        }
+
+        public string PlayerId { get; }
+
+        public int ExpectedStateVersion { get; }
+    }
+
+    internal sealed class SetAutoRollMessage : MatchMessage<MatchStateDto>
+    {
+        public SetAutoRollMessage(string playerId, int expectedStateVersion, bool autoRoll)
+        {
+            PlayerId = playerId;
+            ExpectedStateVersion = expectedStateVersion;
+            AutoRoll = autoRoll;
+        }
+
+        public string PlayerId { get; }
+
+        public int ExpectedStateVersion { get; }
+
+        public bool AutoRoll { get; }
+    }
+
+    internal sealed class CubeOfferMessage : MatchMessage<MatchStateDto>    {
+        public CubeOfferMessage(string playerId, int expectedStateVersion)
+        {
+            PlayerId = playerId;
+            ExpectedStateVersion = expectedStateVersion;
+        }
+
+        public string PlayerId { get; }
+
+        public int ExpectedStateVersion { get; }
+    }
+
+    internal sealed class CubeResponseMessage : MatchMessage<MatchStateDto>
+    {
+        public CubeResponseMessage(string playerId, int expectedStateVersion, bool accept)
+        {
+            PlayerId = playerId;
+            ExpectedStateVersion = expectedStateVersion;
+            Accept = accept;
+        }
+
+        public string PlayerId { get; }
+
+        public int ExpectedStateVersion { get; }
+
+        public bool Accept { get; }
+    }
+
+    /// <summary>
+    /// Auto-accept posted when the answering player lets the cube offer timer expire. The
+    /// generation guard discards the timer of an offer that was already answered.
+    /// </summary>
+    internal sealed class CubeOfferTimeoutMessage : MatchMessage
+    {
+        public CubeOfferTimeoutMessage(long generation)
+        {
+            Generation = generation;
+        }
+
+        public long Generation { get; }
+    }
+
+    internal sealed class PreRollWindowExpiredMessage : MatchMessage
+    {
+        public PreRollWindowExpiredMessage(long generation)
+        {
+            Generation = generation;
+        }
+
+        public long Generation { get; }
+    }
+
+    /// <summary>The bot's answer to a cube offer, posted off the actor channel.</summary>
+    internal sealed class BotCubeResponseMessage : MatchMessage
+    {
+        public BotCubeResponseMessage(long generation, bool accept)
+        {
+            Generation = generation;
+            Accept = accept;
+        }
+
+        public long Generation { get; }
+
+        public bool Accept { get; }
+    }
+
     internal sealed class StartMessage : MatchMessage
     {
     }

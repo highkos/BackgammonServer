@@ -424,6 +424,12 @@ namespace Backgammon.Tests
                 ["Match__TotalTimeSeconds"] = "600",
                 ["Match__DisconnectGraceSeconds"] = "6",
                 ["Match__BotDelayMs"] = "0",
+                // Integration runs play hundreds of turns; the pre-roll cube window would add
+                // its delay to every single one.
+                ["Match__PreRollCubeWindowSeconds"] = "0",
+                // Deterministic harness: white always starts. Tournament opening rolls have
+                // their own unit tests.
+                ["Match__OpeningRollEnabled"] = "false",
                 ["Matchmaking__BotFallbackSeconds"] = "3",
             });
         }

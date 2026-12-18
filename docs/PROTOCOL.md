@@ -149,7 +149,23 @@ Tüm metotlar `[Authorize]` hub üzerinde çalışır. Her metot:
 
 ### 4.2 Eşleşme
 
-`EnqueueRequest`: `ProtocolVersion` (int).
+`EnqueueRequest`: `ProtocolVersion` (int), `Preferences` (`MatchPreferencesDto?`).
+
+`MatchPreferencesDto`:
+
+| Alan | Tip | Kural |
+| --- | --- | --- |
+| `Mode` | `MatchLengthMode` | `Points` (hedef puan) veya `GameCount` (best-of oyun) |
+| `TargetPoints` | int | `Mode=Points` iken geçerli; sunucu `Match:MaxTargetPoints`e kıskaçlar |
+| `GameCount` | int | `Mode=GameCount` iken geçerli; tek sayıya yuvarlanır, `Match:MaxGameCount`e kıskaçlanır |
+| `AutoRoll` | bool | `false` ise oyuncu `RollDiceAsync` çağırana kadar sunucu zar atmaz |
+| `AutoPlayForcedMoves` | bool | `true` ise tek yasal hamle kalan turu sunucu oynar (zorunlu toplama dahil) |
+
+Eşleştirme yalnızca **aynı maç uzunluğunu** seçen oyuncular arasında yapılır
+(`AutoRoll`/`AutoPlayForcedMoves` her oyuncunun kendi tercihidir). Sunucu, istemciden gelen
+değerleri aralığa kıskaçlar; geçersiz istek eşleştirmeyi bozmaz.
+`MatchStateDto.MatchMode`, `GameCount`, `GamesToWin`, `GamesWon`, `AutoRoll`,
+`AutoPlayForcedMoves` ve `AwaitingRoll` istemciye taşınır.
 
 `EnqueueResult`:
 
@@ -239,6 +255,72 @@ için kullanılır. Sunucu, aynı `playerId` için eski grup kaydını `Remove` 
 Varsayılan **atomik tur**'dur. İleride hamle hamle modu eklenmek istenirse protokol
 `SubmitMoveAsync` ile genişletilebilir; `StateVersion` ve `ClientSeq` semantiği aynı
 kalır. Bu, mevcut istemcileri kırmaz.
+
+### 4.4b Küp (doubling cube)
+
+`OfferDoubleRequest`: `MatchId` (string), `ExpectedStateVersion` (int).
+`RespondToDoubleRequest`: `MatchId` (string), `ExpectedStateVersion` (int),
+`Accept` (bool).
+
+Her iki çağrı da güncel `MatchStateDto` döner. Kurallar `Backgammon.Rules/DoublingCube`
+içinde tanımlıdır; istemci aynı kodu kullanarak düğmeleri açıp kapatabilir.
+
+| Durum | Kural |
+| --- | --- |
+| Teklif | Yalnız sırası olan taraf, taş oynamadan önce; küp ortadaysa veya onun sahipliğindeyse |
+| Kabul | Küp `value * 2` olur ve kabul edenin sahipliğine geçer; teklif eden aynı zarlarla oynar |
+| Ret | Teklif eden oyunu `value` üzerinden kazanır; mars çarpanı uygulanmaz (`MatchEndReason.CubeDeclined`) |
+| Cevapsız | `Match:CubeOfferSeconds` sonunda otomatik kabul |
+| Ölü küp | Küp değeri iki tarafın da kalan puanına ulaştıysa teklif `CubeNotAllowed` |
+| Crawford | Hedefe 1 kalan tarafın ilk oyununda teklif `CubeNotAllowed` |
+| Bekleyen teklif | Teklif yanıtlanana kadar `SubmitTurnAsync` `CubeNotAllowed` döner |
+
+Yeni alanlar: `MatchStateDto.CubeValue`, `CubeOwner`, `CubeOffer`, `IsCrawfordGame`,
+`CrawfordPlayed`, `HasRolled`, `TurnMovesPlayed`. Yeni olaylar: `CubeOffered`,
+`CubeAccepted`, `CubeDeclined`, `AwaitingCube`.
+
+**Teklif penceresi (kesin kural).** Küp yalnızca **zar atılmadan önce** teklif edilir:
+kapanma koşulu `HasRolled == true`. Zarı görüp "iyi geldi, çiftleyeyim" yolu kapalıdır;
+teklif eden `CubeNotAllowed` alır.
+
+**Otomatik zar modunda pre-roll penceresi.** Sunucu sıra başında zar attığı için teklif
+penceresi kaybolmasın diye insan oyuncuya `Match:PreRollCubeWindowSeconds` (varsayılan
+2 sn) kadar bir pencere açılır: `HasRolled=false`, `Dice=null`, olay `AwaitingCube`.
+Pencere içinde teklif gelirse zar atılmaz; gelmezse süre sonunda sunucu zarı atar
+(`TurnStarted`). `0` verilirse pencere kapalıdır (testler/kısa maçlar).
+
+### 4.4c Pes etme
+
+`ResignRequest`: `MatchId` (string), `ExpectedStateVersion` (int). Güncel
+`MatchStateDto` döner. **Yalnızca geçerli oyunu** bitirir: rakip oyunu mevcut bahis
+üzerinden kazanır, çok oyunlu maçta tahta sıfırlanıp oyun sürer; maç ancak pes etme
+maçı belirliyorsa biter. `MatchEndReason.Resignation` raporlanır. Bitiş/iptal edilmiş
+maçta `MatchFinished` / `MatchAborted` döner.
+
+### 4.4d Oyun içi zar modu
+
+`SetAutoRollRequest`: `MatchId` (string), `ExpectedStateVersion` (int), `AutoRoll` (bool).
+Güncel `MatchStateDto` döner. Zar henüz atılmadıysa `false` mevcut turda hemen manuel
+zar bekler (`AwaitingRoll=true`) ve otomatik zar zamanlayıcısını iptal eder; zar atılmışsa
+geçerli turu bozmaz ve sonraki turdan itibaren uygulanır. Manuel zar beklenirken `true`
+yapılırsa, bekleyen küp teklifi yoksa sunucu hemen zar atar ve `TurnStarted` yayınlar;
+bekleyen teklif yanıtlanana kadar zar atılmaz. Bekleyen küp cevabı sırasında mod değişimi,
+teklifin hangi zar modunda yanıtlanacağını değiştirmez.
+
+**Tel sözleşmesi uyarısı.** StreamingHub metodu sunucuda yoksa çağrı
+`Unimplemented: StreamingHub method '<id>' is not found` ile döner. Bu, istemcinin yeni
+sunucuyu beklediği anlamına gelir; sunucu dağıtılmadan yeni metotlar kullanılamaz.
+
+### 4.4e Turnuva açılış zarı
+
+Maç başında her iki taraf bir zar atar; **büyük atan başlar ve o iki zarla ilk hamleyi
+yapar**. Eşitlikte tekrar atılır. Sonuç `MatchStateDto.OpeningRoll`
+(`WhiteDie`, `BlackDie`, `StartingSide`) alanında yayınlanır ve `OpeningRolled` olayı
+gönderilir. Açılış zarları ilk turun zarlarıdır; ayrıca yeniden atılmaz. Sonraki oyunlarda
+kaybeden taraf başlar.
+
+`Match:OpeningRollEnabled` (varsayılan `true`) kapatılırsa sunucu eski davranışla beyazı
+başlatır (deterministik test koşumları için).
 
 ### 4.5 Snapshot
 
@@ -457,6 +539,9 @@ MagicOnion aynı hub bağlantısındaki çağrıları sırayla işler; yine de i
 | 4007 | `TimePoolExhausted` | FailedPrecondition | Toplam süre havuzu bitti |
 | 4008 | `OpponentDisconnected` | FailedPrecondition | Rakip kopuk; oyun beklemede |
 | 4009 | `DiceMismatch` | InvalidArgument | İstemcinin zarları sunucununkiyle uyuşmuyor |
+| 4010 | `CubeNotAllowed` | FailedPrecondition | Küp bu pozisyonda teklif edilemez |
+| 4011 | `NoPendingCubeOffer` | FailedPrecondition | Yanıtlanacak bekleyen küp teklifi yok |
+| 4012 | `RollNotRequired` | FailedPrecondition | Manuel zar beklenmiyor (otomatik zar açık veya zar zaten atıldı) |
 | 5000 | `UnknownQuickChatId` | InvalidArgument | Tanımsız kısa mesaj kimliği |
 | 5001 | `ChatNotAllowed` | FailedPrecondition | Kısa mesaj yalnızca aktif maçta |
 | 6000 | `ChatChannelNotFound` | NotFound | Kanal yok veya erişim yetkisi yok |

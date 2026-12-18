@@ -33,6 +33,32 @@ namespace Backgammon.Contracts.Dto
         ServerAborted = 5,
         /// <summary>A player let the turn timer expire too many times.</summary>
         TurnTimeout = 6,
+        /// <summary>The opponent declined a doubling cube offer.</summary>
+        CubeDeclined = 7,
+    }
+
+    /// <summary>
+    /// A doubling cube offer waiting for the opponent's answer. The cube value is not raised
+    /// until the offer is accepted.
+    /// </summary>
+    [MessagePackObject]
+    public sealed class CubeOfferDto
+    {
+        /// <summary>Side that offered the double (the side on turn).</summary>
+        [Key(0)]
+        public CheckerColor OfferedBy { get; set; }
+
+        /// <summary>Cube value before the offer.</summary>
+        [Key(1)]
+        public int CurrentValue { get; set; }
+
+        /// <summary>Cube value the game is played for if the offer is accepted.</summary>
+        [Key(2)]
+        public int OfferedValue { get; set; }
+
+        /// <summary>Server clock (UTC ms) at which the offer is auto-accepted. 0 when paused.</summary>
+        [Key(3)]
+        public long DeadlineUnixMs { get; set; }
     }
 
     /// <summary>
@@ -99,6 +125,104 @@ namespace Backgammon.Contracts.Dto
         /// <summary>Server clock (UTC ms) when the snapshot was produced.</summary>
         [Key(15)]
         public long ServerTimeUnixMs { get; set; }
+
+        /// <summary>Current doubling cube value: 1, 2, 4, ... 64. Resets to 1 each game.</summary>
+        [Key(16)]
+        public int CubeValue { get; set; } = 1;
+
+        /// <summary>Cube owner. <see cref="CheckerColor.None"/> means the cube is centred.</summary>
+        [Key(17)]
+        public CheckerColor CubeOwner { get; set; }
+
+        /// <summary>Pending double offer, or <c>null</c> when nobody offered.</summary>
+        [Key(18)]
+        public CubeOfferDto? CubeOffer { get; set; }
+
+        /// <summary>
+        /// True for the Crawford game (the first game after a side reaches target-1), where
+        /// the doubling cube may not be used.
+        /// </summary>
+        [Key(19)]
+        public bool IsCrawfordGame { get; set; }
+
+        /// <summary>True once the Crawford game has been played; enables the post-Crawford phase.</summary>
+        [Key(20)]
+        public bool CrawfordPlayed { get; set; }
+
+        /// <summary>How the match is won: points or best-of games.</summary>
+        [Key(21)]
+        public MatchLengthMode MatchMode { get; set; }
+
+        /// <summary>Best-of game count when <see cref="MatchMode"/> is <see cref="MatchLengthMode.GameCount"/>.</summary>
+        [Key(22)]
+        public int GameCount { get; set; }
+
+        /// <summary>Games won, index 0 = white, index 1 = black. Flow only.</summary>
+        [Key(23)]
+        public int[] GamesWon { get; set; } = new int[2];
+
+        /// <summary>
+        /// Games needed to win when <see cref="MatchMode"/> is <see cref="MatchLengthMode.GameCount"/>.
+        /// <c>GameCount / 2 + 1</c>; 0 in points mode.
+        /// </summary>
+        [Key(24)]
+        public int GamesToWin { get; set; }
+
+        /// <summary>
+        /// True when <see cref="AutoRoll"/> is off, so the server is waiting for
+        /// <c>RollDiceAsync</c>. <see cref="Dice"/> is null while this is set.
+        /// </summary>
+        [Key(25)]
+        public bool AwaitingRoll { get; set; }
+
+        /// <summary>When true the server rolls for the side on turn.</summary>
+        [Key(26)]
+        public bool AutoRoll { get; set; } = true;
+
+        /// <summary>When true the server plays a turn that has exactly one legal move.</summary>
+        [Key(27)]
+        public bool AutoPlayForcedMoves { get; set; }
+
+        /// <summary>
+        /// True once the side on turn has played at least one checker this turn. The cube may
+        /// only be offered while this is false, so clients can drive the button from state.
+        /// </summary>
+        [Key(28)]
+        public bool TurnMovesPlayed { get; set; }
+
+        /// <summary>
+        /// True once the dice for the current turn have been rolled (auto-roll or a manual
+        /// roll). The cube may only be offered while this is false.
+        /// </summary>
+        [Key(29)]
+        public bool HasRolled { get; set; }
+
+        /// <summary>
+        /// The tournament opening roll: each side rolls one die and the higher die starts and
+        /// plays both dice. Non-null only between the two rolls of the opening.
+        /// </summary>
+        [Key(30)]
+        public OpeningRollDto? OpeningRoll { get; set; }
+    }
+
+    /// <summary>
+    /// Result of the tournament opening roll. The higher die belongs to <see cref="StartingSide"/>
+    /// and both values become that side's first turn.
+    /// </summary>
+    [MessagePackObject]
+    public sealed class OpeningRollDto
+    {
+        /// <summary>Die rolled for white.</summary>
+        [Key(0)]
+        public byte WhiteDie { get; set; }
+
+        /// <summary>Die rolled for black.</summary>
+        [Key(1)]
+        public byte BlackDie { get; set; }
+
+        /// <summary>Side that won the opening roll and therefore moves first.</summary>
+        [Key(2)]
+        public CheckerColor StartingSide { get; set; }
     }
 
     /// <summary>
@@ -147,6 +271,74 @@ namespace Backgammon.Contracts.Dto
         public MoveDto[] Moves { get; set; } = System.Array.Empty<MoveDto>();
     }
 
+    /// <summary>Client request to change the roll mode of an already running match.</summary>
+    [MessagePackObject]
+    public sealed class SetAutoRollRequest
+    {
+        [Key(0)]
+        public string MatchId { get; set; } = string.Empty;
+
+        /// <summary>The <see cref="MatchStateDto.StateVersion"/> the client based the change on.</summary>
+        [Key(1)]
+        public int ExpectedStateVersion { get; set; }
+
+        /// <summary>True to let the server roll at turn start, false to require a manual roll.</summary>
+        [Key(2)]
+        public bool AutoRoll { get; set; }
+    }
+
+    /// <summary>Client request to resign. The opponent wins the match immediately.</summary>
+    [MessagePackObject]
+    public sealed class ResignRequest
+    {
+        [Key(0)]
+        public string MatchId { get; set; } = string.Empty;
+
+        /// <summary>The <see cref="MatchStateDto.StateVersion"/> the client based the resign on.</summary>
+        [Key(1)]
+        public int ExpectedStateVersion { get; set; }
+    }
+
+    /// <summary>Client request to roll the dice when <see cref="MatchStateDto.AutoRoll"/> is off.</summary>
+    [MessagePackObject]
+    public sealed class RollDiceRequest
+    {
+        [Key(0)]
+        public string MatchId { get; set; } = string.Empty;
+
+        /// <summary>The <see cref="MatchStateDto.StateVersion"/> the client based the roll on.</summary>
+        [Key(1)]
+        public int ExpectedStateVersion { get; set; }
+    }
+
+    /// <summary>Client request to double the stakes. The side on turn may offer.</summary>
+    [MessagePackObject]
+    public sealed class CubeOfferRequest
+    {
+        [Key(0)]
+        public string MatchId { get; set; } = string.Empty;
+
+        /// <summary>The <see cref="MatchStateDto.StateVersion"/> the client based the offer on.</summary>
+        [Key(1)]
+        public int ExpectedStateVersion { get; set; }
+    }
+
+    /// <summary>Answer to a pending doubling cube offer.</summary>
+    [MessagePackObject]
+    public sealed class CubeResponseRequest
+    {
+        [Key(0)]
+        public string MatchId { get; set; } = string.Empty;
+
+        /// <summary>The <see cref="MatchStateDto.StateVersion"/> the client based the answer on.</summary>
+        [Key(1)]
+        public int ExpectedStateVersion { get; set; }
+
+        /// <summary>True to take the cube, false to pass and lose the current stake.</summary>
+        [Key(2)]
+        public bool Accept { get; set; }
+    }
+
     /// <summary>Outcome of an accepted turn.</summary>
     [MessagePackObject]
     public sealed class TurnResultDto
@@ -182,6 +374,16 @@ namespace Backgammon.Contracts.Dto
         MatchAborted = 8,
         QuickChat = 9,
         StateResync = 10,
+        CubeOffered = 11,
+        CubeAccepted = 12,
+        CubeDeclined = 13,
+        AwaitingRoll = 14,
+
+        /// <summary>The side on turn may still double before the dice are rolled.</summary>
+        AwaitingCube = 15,
+
+        /// <summary>Both players rolled for the opening; <c>State.OpeningRoll</c> says who starts.</summary>
+        OpeningRolled = 16,
     }
 
     /// <summary>

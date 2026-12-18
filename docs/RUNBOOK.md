@@ -1831,6 +1831,40 @@ logundaki `Bot brain` satırını kontrol eder. Veritabanı dosyalarına dokunma
 > IP'den daha az bakım gerektirir ama saldırı yüzeyini büyütür. Tercih edilen
 > yöntem, dağıtım öncesi IP'yi güncellemektir.
 
+#### 13.7.1 RAM kısıtı — 4 GB host (zorunlu kural)
+
+Canlı makine **4 GB RAM**'e sahiptir ve oyun sunucusu, SQL Server ve IIS ile
+paylaşılır. Geçmişte 22 MB'lık paketi tek `Copy-Item` ile göndermek host'u
+tüketti: `wsmprovhost` ~2 GB'a çıktı, WinRM yeni host açamadı ve oyun sunucusu
+`OutOfMemoryException` üretmeye başladı (turn gönderimleri `InternalError`).
+
+Bu yüzden `Deploy-Live.ps1` RAM'e duyarlıdır:
+
+| Kural | Nasıl |
+| --- | --- |
+| Yalnızca **değişen** dosyalar gönderilir | Uzak dosyaların SHA256'sı ile delta hesaplanır (tipik dağıtım 6–7 küçük DLL) |
+| Büyük paket tek parça gönderilmez | 2 MB'lık parçalara bölünür, uzakta akışla birleştirilir |
+| Bellek şişmesi yok | Ne istemci ne sunucu paketi bütün olarak belleğe almaz |
+| Uzun ömürlü WinRM host'u yok | Kopya bitince oturum kapanır; durdur/kopyala/başlat adımı bir `.bat` ile `Win32_Process` üzerinden çalışır |
+
+İlk kurulumda veya model değiştiğinde tam paket gerekir:
+
+```powershell
+.\scripts\deploy\Deploy-Live.ps1 -Credential (Get-Credential Administrator) -AllFiles
+```
+
+Dağıtım sonrası doğrulama `freeRAM` değerini de yazar. 500 MB'ın altındaysa
+dağıtımdan sonra sunucuya RDP ile bağlanıp `wsmprovhost` süreçlerini kapatın:
+
+```powershell
+Get-Process wsmprovhost -ErrorAction SilentlyContinue | Stop-Process -Force
+```
+
+**Tüm çalışmalarda geçerli kural:** bu host'ta büyük dosya transferi, uzun süre
+açık kalan WinRM oturumu veya büyük bellek kullanan toplu işlem (self-play,
+ONNX toplu çıkarım, migration) çalıştırmayın. Bellek gerektiren işleri yerel
+makinede yapın; sunucuya yalnızca sonuç dosyalarını gönderin.
+
 ### 13.8 Log ve disk
 
 - Serilog günlük dosya, gün başına yeni dosya, 14 gün saklama.

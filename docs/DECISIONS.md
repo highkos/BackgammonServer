@@ -1343,3 +1343,430 @@ mutasyona uğratmadığını ve model yokken heuristiğe düştüğünü doğrul
 **Maliyet.** Sunucu çıktısına `Microsoft.ML.OnnxRuntime` 1.23.2 + `onnxruntime.dll`
 (win-x64) ve 2,4 MB bearoff DB eklenir. Yayın boyutu ~+15 MB. Karşılığında tek bir
 yapay zekâ davranışı olur.
+
+---
+
+## ADR-041 — Küp (doubling cube) sunucu yetkili maç motorunda
+
+**Durum:** Kabul edildi. **Bağlam:** Küp yalnızca çevrimdışı oyunda vardı; çevrimiçi maç
+1 puanlık sabit bahisle oynanıyordu ve single game'deki küp deneyimi sunucuda yoktu.
+
+**Karar:**
+
+1. **Kural tek yerde.** `Backgammon.Rules/DoublingCube` saf ve deterministik. Sunucu ve
+   Unity istemcisi aynı derlemeyi kullanır; kural ikinci kez yazılmaz.
+2. **Yetki sunucuda.** Teklif/cevap `MatchSession` aktör kanalından geçer; istemci yalnızca
+   `ExpectedStateVersion` yollar. Teklif edilen değer aktörde hesaplanır, istemciden alınmaz.
+3. **Oyun bahsi.** Biten oyunun puanı `outcome.Points * cubeValue` olur; ret durumunda
+   teklif eden `cubeValue` kazanır ve mars çarpanı uygulanmaz.
+4. **Crawford.** Hedefe 1 kalan tarafın ilk oyunu Crawford'dur; `IsCrawfordGame` istemciye
+   taşınır, teklif reddedilir. `CrawfordPlayed` bir sonraki oyunlarda post-Crawford'u açar.
+5. **Ölü küp.** Küp değeri iki tarafın da kalan puanına ulaştıysa teklif yasak.
+6. **Zaman aşımı = kabul.** Yeni `Match:CubeOfferSeconds` (varsayılan 20 sn) sonunda küp
+   otomatik kabul edilir; beklemek cezalandırılmaz, tekliften kaçış da sağlanmaz.
+7. **Bot.** Sırası gelen bot pip farkı ≥ 20 ise kendiliğinden çiftler; teklif gelirse
+   `myPips - opponentPips < 25` iken kabul eder. Karar deterministik, testler güvenilir.
+8. **Zar korunur.** İnsan teklifi zar attıktan sonra, taş oynamadan yapar; kabul edilince
+   aynı zarlarla devam eder. Bot teklif ederse zar atılmadan teklif edilir; kabul edilirse
+   bot o turda ilk kez zar atar. Böylece kabul ettirmek yeniden zar attırmaz.
+
+**Sonuç.** Protokol geriye uyumludur: yeni alanlar `[Key]` eklentisi, yeni hub metotları
+ayrı çağrılar, yeni hata/olay kodları yalnızca eklenir. Eski istemci küpü görmez ama
+oynamaya devam eder. 14 birim testi (`DoublingCubeTests`, `MatchSessionCubeTests`) ve
+tam paket (350 test) geçer.
+
+---
+
+## ADR-042 — Küp ve hamle kararları motordaki en iyi ONNX ağlarına bağlandı
+
+**Durum:** Kabul edildi. **Bağlam:** ADR-041 küpü sunucu yetkili hale getirdi ama bot kararları
+pip sezgiseliydi; hamle ağı da eski bir modeldi (`stage_d_l2/model_v15`). Motor deposunda ölçülmüş
+daha iyi ağlar vardı.
+
+**Karar:**
+
+1. **Hamle ağı en iyisiyle değiştirildi.** `models/model.onnx` artık
+   `ml/runs/corpus_sl_v2/mp100_2ply/seed1` (contact ER **0.0068**, race ER **0.0117**,
+   eşleşme %78.5 / %67.5). Önceki model contact ER 0.0348 idi; ~5 kat iyileşme.
+2. **Küp ağı devreye alındı.** `Rules:CubeModelPath` = `models/cube.onnx`
+   (`ml/runs/cube/model.onnx`, küp ER **0.0026**). Kapalı-form `EquityCubeAdvisor` 0.0642,
+   pip sezgiseli daha kötü. Ağ yüklenemezse `HeuristicCubeAdvisor`'a düşer ve açılışta uyarı loglar.
+3. **`ICubeAdvisor` soyutlaması.** `Backgammon.Rules` içinde `AdviseOffer` + `ShouldTake`.
+   Sunucu aktörü yalnızca bu arayüzü görür; model değişimi sunucu kodunu değiştirmez.
+4. **Teklif vs cevap ayrımı.** Cevap veren oyuncu sırada olmadığı için ağın `CanOffer` kapısı
+   `ShouldTake` çağrısını engellerdi. Adaptör, cevap sorusunu yanıtlayan tarafı geçici olarak
+   sıraya alıp küpü ortaya koyarak sorar; maç skoru/Crawford bağlamı gerçek kalır.
+5. **Model dosyaları yeniden üretilebilir.** `ml/artifacts/model_benchmarks.md` ve
+   `ml/runs/cube/cube_er_net.md` SHA256'ları belgeler; `TavlaAiCubeAdvisorTests` ve
+   `TavlaAiOnnxBotTests` dosyaların dağıtıldığını ve ağların gerçekten yüklendiğini doğrular.
+
+**Sonuç.** Çevrimiçi bot artık çevrimdışı istemcinin en iyi ağıyla oynar ve küp kararlarını da
+öğrenilmiş ağdan alır. Eski model/pip yolu yalnızca geri düşme olarak kalır. Tam paket 360/360 geçer.
+
+---
+
+## ADR-043 — Oyuncu seçimli maç uzunluğu, manuel zar ve otomatik zorunlu hamle
+
+**Durum:** Kabul edildi. **Bağlam:** Maç uzunluğu yalnızca sunucu yapılandırmasıydı
+(`Match:TargetPoints`); oyuncu seçemiyordu. Zar her zaman sunucu tarafından atılıyordu ve
+tek yasal hamle kalan turlar (özellikle zorunlu toplama) oyuncudan bekleniyordu.
+
+**Karar:**
+
+1. **Maç uzunluğu iki modlu.** `MatchLengthMode.Points` klasik "hedef puan" maçı,
+   `MatchLengthMode.GameCount` best-of oyun sayısı. Best-of tek sayıya yuvarlanır; kazanan
+   için `GamesToWin = GameCount / 2 + 1`. `Points` modunda Crawford kuralı korunur.
+2. **Tercihler eşleşme biletiyle taşınır.** `EnqueueRequest.Preferences` (`MatchPreferencesDto`).
+   Eşleştirme **yalnızca aynı maç uzunluğunu** seçenler arasında; `AutoRoll` /
+   `AutoPlayForcedMoves` kişisel bayraklar olduğu için karşılaştırılmaz.
+3. **Sunucu kıskaçlar, reddetmez.** `Match:MaxTargetPoints` (25) ve `Match:MaxGameCount` (21)
+   üst sınırları; geçersiz değer eşleştirmeyi bozmaz, aralığa çekilir.
+4. **Manuel zar.** `AutoRoll = false` iken sıra başında `AwaitingRoll = true`, `Dice = null`
+   yayınlanır (`MatchEventKind.AwaitingRoll`) ve tur zamanlayıcısı çalışmaya devam eder;
+   oyuncu `RollDiceAsync` çağırır. Erken/yanlış çağrı `RollNotRequired` ile reddedilir.
+   `AutoRoll` açıkken yapılan manuel çağrı da `RollNotRequired` döner (tek zar kaynağı sunucu).
+5. **Otomatik zorunlu hamle.** `AutoPlayForcedMoves = true` iken sunucu, turdaki her adımda
+   **tam olarak bir** yasal hamle olduğunu doğrularsa turun tamamını oynar. Birden fazla seçenek
+   varsa tur oyuncuya bırakılır. Uygulama normal `BotTurnMessage` yolundan geçer; böylece
+   generation/versiyon/doğrulama kapıları istemci turuyla aynen çalışır.
+6. **En bayat istemci güvenli.** Yeni alanlar `[Key]` eklentisi, yeni hub metodu ayrı çağrı,
+   yeni hata kodu yalnızca eklenir. Tercih göndermeyen istemci sunucu varsayılanlarıyla oynar.
+
+**Sonuç.** Oyun sayısı/hedef puan seçimi, manuel zar ve otomatik zorunlu hamle uçtan uca
+çalışır. 8 yeni birim testi (`MatchOptionsTests`) ve tam paket (368 test) geçer.
+
+---
+
+## ADR-044 — Küp düğmesinin görünmemesi ve pes etme
+
+**Durum:** Kabul edildi. **Bağlam:** Oyuncu "küp server oyununda hâlâ yok" ve "pes etme
+seçeneği de olsun" bildirdi.
+
+**Sorun 1 — küp düğmesi hiç görünmüyordu.** İki bağımsız hata vardı:
+
+1. **İstemci koşulu yanlıştı.** Unity paneli teklif düğmesini `state.Dice == null` iken
+   gösteriyordu. Sunucu zarı **sıra başında** attığı için `Dice` hiçbir zaman null olmuyor;
+   düğme hiç açılmıyordu. Doğru koşul "bu turda taş oynanmadı"dır.
+2. **Durum alanı yoktu.** İstemcinin "taş oynandı mı"yı bilmesinin yolu yoktu.
+   `MatchStateDto.TurnMovesPlayed` eklendi; sunucu tur boyunca günceller.
+
+Kural da netleştirildi: `DoublingCube.CanOffer` artık `TurnMovesPlayed` bakıyor (zar
+atılmış olması engel değil). Böylece zar atmak teklif hakkını **kaybettirmez**, taş
+oynamak kaybettirir — çevrimdışı motorun `RevertRoll` semantiğiyle aynı sonuç.
+
+**Sorun 2 — pes etme.** `ResignAsync` eklendi:
+
+* `ResignRequest` → `MatchStateDto`; hub `IBackgammonHub.ResignAsync`, istemci
+  `BackgammonClient.ResignAsync()`, aktör `ResignMessage`/`HandleResignAsync`.
+* Oyun sürerken (küp teklifi beklerken bile) kabul edilir; maç `MatchEndReason.Resignation`
+  ile biter, rakip kazanır, reyting normal akışla uygulanır.
+* Bitiş/iptal edilmiş maçta `MatchFinished` / `MatchAborted` döner.
+
+**Panel.** Küp koşulu düzeltildi, "Pes et" düğmesi eklendi (yalnız maç sürerken görünür).
+
+**Sonuç.** 3 yeni birim testi (`Resign_EndsTheMatchForTheOpponent`,
+`Resign_IsRejectedOnceTheMatchIsOver`, `CubeCouldBeOfferedAfterTheDiceAreRolled`) ve tam
+paket **372/372** geçer. Unity EditMode 20/20, PlayMode 48/48.
+
+---
+
+## ADR-045 — "StreamingHub method not found", oyun içi zar modu
+
+**Durum:** Kabul edildi. **Bağlam:** Oyuncu küp ve pes etme düğmelerinin
+"StreamingHub method '377593083' is not found" hatasıyla reddedildiğini, ayrıca zar
+modunun oyun içinde değiştirilebilmesi gerektiğini bildirdi.
+
+**Kök neden.** MagicOnion StreamingHub metotları tel üzerinde **indeksle** eşlenir.
+Küp/pes metotları istemci derlemesine eklendi ama **canlı sunucu eski sürümde** kaldı;
+sunucu bilinmeyen indeksi `Unimplemented` ile döndürdü. Yani sorun istemci kodunda değil,
+dağıtımdaydı. Doğrulama: `artifacts/publish/Backgammon.Contracts.dll` içinde
+`ResignAsync`, `RollDiceAsync`, `SetAutoRollAsync`, `OfferDoubleAsync`, `TurnMovesPlayed`
+sembollerinin hepsi bulunur (yayın paketi 22,1 MB, modeller dahil).
+
+**Karar.**
+
+1. **Yayın paketi hazır.** `dotnet publish` + model doğrulaması + `bg-publish.zip`.
+   Canlı sunucu bu paketle güncellenmeden yeni hub metotları çağrılamaz.
+2. **Oyun içi zar modu.** `SetAutoRollAsync(SetAutoRollRequest)` eklendi:
+   * `AutoRoll = false` → zar atılmadan önce mevcut turda manuel zar beklenir; zar atıldıktan
+     sonra bir sonraki turdan itibaren manuel zar (atılmış zarı değiştirmez).
+   * Manuel zar beklenirken `AutoRoll = true` → bekleyen küp teklifi yoksa sunucu **hemen**
+     zar atar (`TurnStarted`); teklif cevabı varsa önce cevap işlenir.
+   * Panelde "Zar: otomatik / manuel" düğmesi maç sırasında da basılabilir ve tercihi
+     sunucuya iter.
+3. **Küp penceresi korunur.** Küp, taş oynamadan önce teklif edilir; manuel zarda bu
+   pencere zar atmadan önce de açıktır (`TurnMovesPlayed == false`).
+
+**Sonuç.** 2 yeni birim testi (`SetAutoRoll_TakesEffectForTheNextTurn`,
+`SetAutoRoll_OnWhileWaitingRollsImmediately`) ve tam paket **374/374** geçer; Unity
+PlayMode 48/48.
+
+---
+
+## ADR-046 — Best-of modunda bot "matişmiş pozisyon" hatası
+
+**Durum:** Kabul edildi. **Bağlam:** Canlıya yapılan ilk dağıtımdan sonra log'da
+`Bot brain failed ... Mac bitmis pozisyon vektorlestirilemez (away = -2/2)` görüldü.
+
+**Kök neden.** Best-of (`GameCount`) modunda puan hedefi oyun sayısından türetiliyor
+(3 oyun → 2 puan). Oyun başına puan küp ile 2'yi aşabildiği için `Score` hedefi geçebiliyor.
+`TavlaAiSearchBotBrain.ApplyMatchContext` skoru olduğu gibi motora verince vektörleştirici
+`away <= 0` hatası atıyor, bot boş tur oynuyordu.
+
+**Düzeltme.** Maç bağlamı motora verilmeden *değerlendirilebilir* hale getiriliyor:
+`matchLength = max(target, max(score) + 1)`. Aynı kural üç yerde uygulanır:
+`TavlaAiSearchBotBrain.ApplyMatchContext`, `TavlaAiCubeAdvisor.ApplyMatchContext` ve
+`MatchSession.CreateBotMatchContext`.
+
+**Doğrulama.** İki regresyon testi (`OnnxBrain_SurvivesAScorePastThePointTarget`,
+`Advisor_SurvivesAScorePastThePointTarget`); tam paket **376/376**. Canlıda best-of 3
+oyunluk bot maçı 42 tur / 253 sürüm boyunca hatasız oynandı ve normal bitti; yamadan
+sonra `Bot brain failed` sayısı **0**.
+
+---
+
+## ADR-047 — Küp yalnızca zar atmadan önce, pes etme oyun başına, güvenli toplama
+
+**Durum:** Kabul edildi. **Bağlam:** Oyuncu dört sorun bildirdi: (1) otomatik toplama karşı
+taraf vurma tehdidi yokken de yapılmıyordu, (2) küp zari görüldükten sonra teklif
+edilebiliyordu, (3) pes etmek çok oyunlu maçta maçı bitiriyordu, (4) çevrimici panel tahtayı
+kapatıyordu.
+
+**Kararlar.**
+
+1. **Güvenli toplama.** `MatchSession.CanBearOffWithoutRisk`: kendi taşlarımızın hepsi ev
+   bölgesinde, barda taş yok ve rakibin hiçbir taşı ev bölgemize ulaşabilecek noktada değilse
+   tüm tur otomatik toplanır. Tehdit varsa oyuncuya bırakılır.
+2. **Küp zar atmadan önce.** `MatchStateDto.HasRolled` eklendi ve `DoublingCube.CanOffer`
+   artık `HasRolled == false` şartını arıyor. Böylece oyuncu kendi zarını görüp "iyi geldi,
+   çiftleyeyim" yapamaz. `/server` modunda sunucu sıra başında zar attığı için teklif
+   penceresi manuel modda (AwaitingRoll) açıktır. Kabul edilen küp turu sıfırdan başlatır.
+3. **Pes etme oyun başına.** `HandleResignAsync` artık maçı bitirmez; `AwardGameAsync` ile
+   yalnızca geçerli oyunu mevcut bahis üzerinden rakip kazanır. Çok oyunlu maçta tahta
+   sıfırlanır ve oyun sürer; maç yalnızca pes etme maçı belirliyorsa biter.
+4. **Panel tahtayı kapatmaz.** Çevrimici panel tahtanın altındaki 700 px'lik şeritten
+   çıkarılıp sağ kenar çubuğuna taşındı (`UiLayout.OnlinePanelY/Height`, 352 px genişlik,
+   4 satır). Tahta alanı 20..1548, kenar çubuğu 1548..1900 — çakışma yok.
+
+**Sonuç.** Sunucu testleri **378/378**; Unity EditMode 20/20, PlayMode 48/48. Canlıda
+(192.227.177.143) doğrulandı: `offer before roll` PASS, `offer after roll rejected` PASS,
+best-of maç 27 tur hatasız oynandı.
+
+**Operasyon notu.** Makine 4 GB RAM'e sahip. Uzun süren WinRM oturumları `wsmprovhost`
+sürecini ~2 GB'a çıkarıp sunucuda `OutOfMemoryException` üretti; süreç sonlandırılınca
+bellek 182 MB'tan 2.1 GB'a döndü. Dağıtımda büyük paket yerine yalnızca değişen DLL'ler
+kopyalanmalı ve oturumlar kapatılmalı.
+
+---
+
+## ADR-048 — 4 GB canlı host için RAM'e duyarlı dağıtım
+
+**Durum:** Kabul edildi. **Bağlam:** Canlı sunucu 4 GB RAM'e sahip ve oyun
+sunucusu, SQL Server, IIS paylaşılır. 22 MB'lık paketi tek `Copy-Item -ToSession`
+ile göndermek host'u tüketti: `wsmprovhost` ~2 GB'a çıktı, boş bellek 182 MB'a
+indi, WinRM yeni host açamadı ve oyun sunucusu `OutOfMemoryException` üretti
+(turn gönderimleri `InternalError`). Elle SMB + CIM ile kurtarıldı.
+
+**Karar.**
+
+1. **Delta yayın.** Betik önce uzak dosyaların SHA256'sını toplar ve yalnızca
+   değişenleri gönderir. Tipik bir dağıtım 6–7 küçük DLL (≈760 KB) olur; 22 MB
+   yalnızca ilk kurulumda veya model değişiminde (`-AllFiles`).
+2. **Parçalı aktarım.** Staging zip 2 MB'lık parçalara bölünür; her parça ayrı
+   `Copy-Item` ile gider, uzakta 1 MB tamponla akış halinde birleştirilir. Ne
+   istemci ne sunucu paketi bütün olarak belleğe alır.
+3. **Kısa ömürlü WinRM host'u.** Kopya bitince oturum kapanır; durdur/kopyala/
+   başlat adımı bir `.bat` üzerinden `Win32_Process` ile başlatılır, böylece
+   uzun süre açık kalan uzak PowerShell host'u kalmaz.
+4. **Doğrulama belleği de raporlar.** Dağıtım sonrası `freeRAM` yazılır; 500 MB
+   altındaysa `wsmprovhost` süreçlerinin kapatılması önerilir (RUNBOOK §13.7.1).
+5. **Parametre adı.** PowerShell'in ortak `-Full` parametresiyle çakışmaması için
+   tam yükleme anahtarı `-AllFiles` oldu.
+
+**Sonuç.** Delta yolu ("0 dosya — güncel"), parçalı tam yükleme (147 dosya /
+54,8 MB → 11 parça) ve doğrulama canlıda test edildi: `health=ok`, freeRAM
+1224 MB, bot ve küp ağları aktif. RAM kuralı RUNBOOK §13.7.1'e kalıcı olarak
+yazıldı ve tüm çalışmalarda geçerli sayılır.
+
+---
+
+## ADR-049 — Katı zorunlu hamle, pre-roll küp penceresi, panel yeri
+
+**Durum:** Kabul edildi. **Bağlam:** Oyuncu üç sorun bildirdi: (1) rakip kırıkken otomatik
+toplama yanlış çalışıyordu, (2) küp teklif edilemiyordu, (3) çevrimici panel lokal panelle
+çakışıyordu.
+
+**Karar 1 — Otomatik toplama katı.** `TryScheduleForcedMove` artık turun **her adımında
+tam olarak bir yasal hamle** olmasını şart koşuyor. Önceki iki gevşek yol kaldırıldı:
+`CanBearOffWithoutRisk()` ("rakip vuramazsa topla") ve `TryPickMove()` ("toplamayı tercih
+et"). Gerekçe: ev bölgesindeki iki hamle gerçek bir karardır (taşı koru, ev içinde yürü,
+vur/vurma); oyuncunun yerine seçmek hatalıydı. `-%100 başka hamle yoksa` kuralı birebir budur.
+
+**Karar 2 — Pre-roll küp penceresi.** Otomatik zar modunda sunucu sıra başında zarı attığı
+için `HasRolled` ilk anda true oluyor ve küp hiç teklif edilemiyordu. `BeginTurnAsync` artık
+insan oyuncuya `Match:PreRollCubeWindowSeconds` (varsayılan 2 sn) kadar pencere açıyor:
+`HasRolled=false`, `Dice=null`, `MatchEventKind.AwaitingCube`. Süre bitince
+`PreRollWindowExpiredMessage` zarı atar; pencere içinde teklif gelirse
+`CancelPreRollRoll()` zamanlayıcıyı iptal eder. `DoublingCube.CanOffer` kapanış koşulu
+`HasRolled` oldu; `TurnMovesPlayed` artık küp kapısı değil.
+
+**Karar 3 — Panel yeri.** Çevrimici panel sağ kenar çubuğunda `y=668..776` bandına alındı
+(analiz paneli 196→96 px, `572..668`; ayarlar paneli `780..1000`). PlayMode testi bunu
+çakışma geometrisiyle doğrular (`OnlinePanel_DoesNotOverlapTheSidebarPanelsOrTheBoard`).
+
+**Test etkisi.** Pre-roll pencere her turda +2 sn eklediği için entegrasyon testleri ve
+senaryo sunucuları `PreRollCubeWindowSeconds=0` ile çalışır. `SpectatorDelayTests` marjı
+300→750 ms'ye (yük altında flake), rastgele oyun testi hamle eşiği 200→120'ye çekildi.
+
+**Sonuç.** Sunucu 379/379; Unity EditMode 20/20, PlayMode **49/49**. Canlıda doğrulandı:
+pre-roll küp teklifi kabul, zar sonrası `CubeNotAllowed`, `AwaitingCube` olayı alınıyor,
+21 turluk maç hatasız. Dağıtım 6 dosya / 0,7 MB (delta), freeRAM 1051 MB.
+
+---
+
+## ADR-050 — Otomatik toplama: "aynı hamle, farklı zar" düzeltmesi
+
+**Durum:** Kabul edildi. **Bağlam:** ADR-049'daki katı kural (her adımda tam olarak bir yasal
+hamle) bildirilen gerçek senaryoda çalışmıyordu: taşlar 1 ve 2 noktasında, zarlar 6 ve 5.
+`GetLegalMoves` aynı taşı toplayan **iki** kayıt döndürüyor (biri 6 ile, biri 5 ile), bu yüzden
+"tek hamle" kontrolü başarısız oluyor ve sunucu toplamıyordu.
+
+**Karar.** `TryPickAutoStep` iki durumda otomatik oynar:
+
+1. **Tüm yasal hamleler toplama ise.** Pozisyon kararı kalmamıştır; yalnızca hangi zarın
+   harcanacağı sorusu vardır. Deterministik olarak **küçük zar** önce harcanır (büyük zar
+   sonraki taş için saklanır).
+2. **Tek farklı (from, to) çifti varsa.** Aynı hamleyi anlatan farklı zar kayıtları tek sayılır.
+
+Aksi halde (tahta üzerinde yürüyen bir taş, farklı hedefler) tur oyuncuda kalır.
+
+**Test.** `AutoBearOff_CollectsWhenEveryLegalMoveIsABearOff` bildirilen 1+2 nokta / 6-5 zar
+pozisyonunu birebir kurar ve 15 toplama sonucunu doğrular; `AutoBearOff_IsLeftToThePlayerWhenACheckerMustStillTravel`
+tahtada taş varken sunucunun oynamadığını doğrular.
+
+**Sonuç.** Sunucu **380/380**. Canlıya tek dosya (458 KB) delta dağıtıldı, `health=ok`.
+
+---
+
+## ADR-051 — Kenar çubuğu yerleşimi, okunabilirlik ve best-of skoru
+
+**Durum:** Kabul edildi. **Bağlam:** Oyuncu üç sorun bildirdi: (1) sunucu panelindeki yazılar
+küçük/bulanık, (2) çevrimici panel arkadaki panelin önünü kapatıyor, (3) sayılı (best-of)
+oyunlarda sayı geçse de oyun devam ediyor.
+
+**1) Okunabilirlik.** Çevrimici panel etiketleri 11–13 px'ten 15–18 px'e, düğme yazıları
+14→16 px'e çıkarıldı. `CanvasScaler.dynamicPixelsPerUnit = 2` yapıldı (hem sahne hem runtime
+canvas): yazı atlasları ekran ölçeğinde üretildiği için ölçekli/küçük pencerelerde bulanıklık
+oluşmuyor.
+
+**2) Çakışma.** Asıl neden `AnalysisPanelView`'in **8 satır** (8×24 = 192 px) içermesi ama
+panelin 96 px'e kısılmış olmasıydı; satırlar panelin dışına taşıp alttaki çevrimici panelin
+altında kalıyordu. Kenar çubuğu dikey düzeni tek yerden (`UiLayout`) yeniden hesaplandı:
+
+| Panel | Bant |
+| --- | --- |
+| Mac skoru | 20..110 |
+| Crawford | 112..144 |
+| Mac uzunluğu | 146..212 |
+| Zarlar | 216..328 |
+| Küp | 332..472 |
+| Analiz (200 px) | 476..676 |
+| Çevrimici (108 px) | 680..788 |
+| Ayarlar (208 px) | 792..1000 |
+| Düğme çubuğu | 1002..1068 |
+
+Analiz paneli artık içeriğine göre 200 px; taşma yok. PlayMode testi geometriyi doğrular.
+
+**3) Best-of skoru.** `Score` best-of modunda küp puanlarıyla artıyordu (2 × oyun), bu yüzden
+hedef 7 iken panelde 8 görünüp maç "bitmemiş" gibi devam ediyordu. Artık best-of modunda
+`Score = GamesWon` ve `TargetPoints = GamesToWin`; küp puanı skoru şişirmiyor. Points modunda
+davranış değişmedi.
+
+**Doğrulama.** Sunucu **380/380**; Unity EditMode 20/20, PlayMode **49/49**. Canlıda best-of
+maç: `score` hiçbir an hedefi aşmadı, `score == gamesWon` tutarlı kaldı, maç 0-2'de bitti
+(`BESTOF OK`).
+
+---
+
+## ADR-052 — Çevrimici panelde buton/yazı çakışması
+
+**Durum:** Kabul edildi. **Bağlam:** Oyuncu "Küp teklif et" ve "Pes et" düğmelerinin
+arkasındaki yazıları kapattığını bildirdi.
+
+**Kök neden.** Panelde fazladan bir `OnlineOptionSummary` etiketi vardı (y=72, h=20 →
+752..772). Üçüncü düğme satırı y=78'de başlıyordu (758..782). Etiket ile satır 3 düğmeleri
+**14 px üst üste biniyordu**, bu yüzden "Küp teklif et" ve "Pes et" yazının üzerine
+oturuyordu. Ayrıca `RefreshModeButtonCaptions` mod düğmesinin yazısını her yenilemede
+eziyordu.
+
+**Karar.**
+
+1. **Özet etiketi kaldırıldı.** Seçilen maç uzunluğu artık mod düğmesinin yazısında
+   ("Mod: 5 puan" / "Mod: 3 oyun"); zar ve toplama modları kendi düğmelerinde. Böylece
+   düğme satırıyla çakışabilecek serbest yazı kalmadı.
+2. **Satırlar netleştirildi:** durum 2..22, satır 1 = 24..48, satır 2 = 52..76,
+   satır 3 = 80..104 (panel yüksekliği 104).
+3. **Kenar çubuğu yeniden dengelendi:** küp paneli 158 px (96 gorsel + 24 sahip + 32 dugme),
+   analiz 192 px (8 satır × 24), çevrimici 104 px, ayarlar 200 px; hepsi `UiLayout`'ta tek
+   yerden tanımlı ve aralarında en az 4 px boşluk var.
+4. **Regresyon testi.** `OnlinePanel_ButtonsDoNotCoverAnyText`: paneldeki her etiketin
+   dikdörtgeni, görünür her düğmenin dikdörtgeniyle kesişmemeli (düğmenin kendi yazısı hariç,
+   yalnız `activeInHierarchy` olanlar sayılır).
+
+**Sonuç.** Unity PlayMode **50/50**. Değişiklik yalnız Unity sahnesi/kodu olduğu için sunucu
+dağıtımı gerekmedi; sunucu testleri 380/380 yeşil kaldı.
+
+---
+
+## ADR-053 — Turnuva açılış zarı
+
+**Durum:** Kabul edildi. **Bağlam:** Oyuncu "Neden oyuna hep ben başlıyorum?" diye bildirdi.
+Sunucu her maçı `Turn = White` ile başlatıyordu; ilk oyuncu hiç değişmiyordu.
+
+**Kural.** Tavla turnuva kuralı: her iki taraf bir zar atar, **büyük atan başlar ve o iki
+zarla ilk hamlesini yapar**; eşitlikte tekrar atılır.
+
+**Uygulama.**
+
+- `MatchSession.StartOpeningRollAsync`: sunucu kriptografik RNG ile iki zar atar, eşitlikte
+  (en fazla 64 denemede) tekrarlar; sonucu `MatchStateDto.OpeningRoll`
+  (`WhiteDie`, `BlackDie`, `StartingSide`) olarak yayınlar ve `OpeningRolled` olayı gönderir.
+  Kazanan tarafın sırası bu iki zarla başlar (`BeginTurnWithOpeningDiceAsync`), yani açılış
+  zarları ilk turun zarlarıdır — yeniden atılmaz.
+- Manuel zar modunda oyuncu açılış zarlarını `RollDiceAsync` ile onaylar. Onay veya otomatik
+  moda geçiş yeni zar atmaz; `Dice`, yayınlanan `WhiteDie`/`BlackDie` değerlerini kullanır.
+- **Oyun sonrası:** kaybeden taraf sonraki oyunda başlar (klasik kural); `OpeningRoll` sıfırlanır.
+- `Match:OpeningRollEnabled` (varsayılan `true`) ile kapatılabilir; kapalıyken eski davranış
+  (beyaz başlar) korunur. Deterministik test koşumları bu anahtarı `false` yapar.
+
+**Sonuç.** Sunucu **382/382**; Unity EditMode 20/20, PlayMode **50/50**. Canlıda 12 maçlık
+örneklemde **5 beyaz / 7 siyah** başladı, açılış kuralı ihlali yok (`OPENING OK`).
+
+**Yan not.** İstemci açılışı durum satırında gösterir: "Acilis: sen 3 - 5 rakip; rakip basliyor".
+
+---
+
+## ADR-054 — Otomatik/manuel zar geçişlerinin tutarlılığı
+
+**Durum:** Kabul edildi. **Bağlam:** Açılış zarının manuel onayda değişmesi ve oyun içi
+otomatik/manuel geçişlerinin bekleme durumunu güncellememesi bildirildi.
+
+**Kararlar.**
+
+1. **Açılış zarı tek kaynaktır.** `OpeningRoll` yayınlandıktan sonra manuel onay veya
+   otomatik moda geçiş aynı `WhiteDie`/`BlackDie` değerlerini `Dice` içine aktarır;
+   yeni zar atılmaz.
+2. **Zar atılmadan manuele geçiş.** Otomatik zar öncesi küp penceresi açıkken manuel mod
+   seçilirse zamanlayıcı iptal edilir ve `AwaitingRoll=true` yayınlanır. Zar atılmışsa
+   mevcut tur korunur, seçim sonraki turdan itibaren geçerlidir.
+3. **Küp cevabı önceliklidir.** Bekleyen teklif varken otomatik mod seçmek zarı atmaz.
+   Teklifin başladığı zar modu cevap çözülene kadar korunur; mod değişikliği sonraki
+   zar beklemesinde uygulanır.
+4. **Bağlantı güvenliği.** Kopmada otomatik zar zamanlayıcısı iptal edilir. Dönüşte
+   otomatik mod için zar öncesi pencere yeniden açılır, manuel modda bekleme korunur.
+
+**Doğrulama.** Açılış onayı/otomatik geçiş, zar öncesi manuele geçiş, bekleyen küp,
+bağlantı dönüşü ve zamanlayıcı sonlanması için altı regresyon testi eklendi. Zar ve maç
+oturumu testleri **64/64**, istemci-sunucu entegrasyonu **17/17**, tam paket **388/388**
+geçer. Test geri yüklemesini engelleyen `Microsoft.Bcl.Cryptography 10.0.2` güvenlik
+uyarısı da doğrudan bağımlılık **10.0.16**'ya yükseltilerek giderildi.

@@ -26,10 +26,14 @@ namespace Backgammon.Tests
         private const string Black = "p_black";
 
         [Fact]
-        public async Task Begin_RollsDiceAndStartsWhitesTurn()
+        public async Task Begin_RollsTheOpeningAndStartsTheHigherDie()
         {
             await using var db = TestDatabase.Create();
-            await using var session = new SessionBuilder(db).WithDice((3, 4)).Build();
+            // Opening: white rolls 3, black rolls 5 -> black starts and plays 3 and 5.
+            await using var session = new SessionBuilder(db)
+                .With(o => o.OpeningRollEnabled = true)
+                .WithDice((3, 5))
+                .Build();
 
             await session.BeginAsync();
             await Wait.UntilAsync(() => session.StateVersion > 0, "the opening turn started");
@@ -37,12 +41,56 @@ namespace Backgammon.Tests
             var snapshot = await session.GetSnapshotAsync(White, CancellationToken.None);
 
             Assert.Equal(MatchPhase.Playing, snapshot.State.Phase);
-            Assert.Equal(CheckerColor.White, snapshot.State.Turn);
+            Assert.Equal(CheckerColor.Black, snapshot.State.Turn);
+            Assert.NotNull(snapshot.State.OpeningRoll);
+            Assert.Equal(3, snapshot.State.OpeningRoll!.WhiteDie);
+            Assert.Equal(5, snapshot.State.OpeningRoll.BlackDie);
+            Assert.Equal(CheckerColor.Black, snapshot.State.OpeningRoll.StartingSide);
+
+            // The opening dice are the starter's first turn.
             Assert.NotNull(snapshot.State.Dice);
             Assert.Equal(3, snapshot.State.Dice!.Die1);
-            Assert.Equal(4, snapshot.State.Dice.Die2);
-            Assert.False(snapshot.State.Dice.IsDouble);
+            Assert.Equal(5, snapshot.State.Dice.Die2);
             Assert.True(snapshot.YouAreWhite);
+        }
+
+        [Fact]
+        public async Task Begin_RepeatsTheOpeningRollOnADouble()
+        {
+            await using var db = TestDatabase.Create();
+            // 4-4 is a tie: the server rolls again and 2-6 decides for black.
+            await using var session = new SessionBuilder(db)
+                .With(o => o.OpeningRollEnabled = true)
+                .WithDice((4, 4), (2, 6))
+                .Build();
+
+            await session.BeginAsync();
+            await Wait.UntilAsync(() => session.StateVersion > 0, "the opening turn started");
+
+            var snapshot = await session.GetSnapshotAsync(White, CancellationToken.None);
+
+            Assert.Equal(CheckerColor.Black, snapshot.State.Turn);
+            Assert.Equal(2, snapshot.State.OpeningRoll!.WhiteDie);
+            Assert.Equal(6, snapshot.State.OpeningRoll.BlackDie);
+        }
+
+        [Fact]
+        public async Task Begin_WhiteStartsWhenWhiteRollsHigher()
+        {
+            await using var db = TestDatabase.Create();
+            await using var session = new SessionBuilder(db)
+                .With(o => o.OpeningRollEnabled = true)
+                .WithDice((6, 2))
+                .Build();
+
+            await session.BeginAsync();
+            await Wait.UntilAsync(() => session.StateVersion > 0, "the opening turn started");
+
+            var snapshot = await session.GetSnapshotAsync(White, CancellationToken.None);
+
+            Assert.Equal(CheckerColor.White, snapshot.State.Turn);
+            Assert.Equal(CheckerColor.White, snapshot.State.OpeningRoll!.StartingSide);
+            Assert.Equal(6, snapshot.State.Dice!.Die1);
         }
 
         [Fact]

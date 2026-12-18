@@ -37,6 +37,7 @@ namespace Backgammon.Server.Matches
         private readonly MatchOptions _options;
         private readonly IGameRules _rules;
         private readonly IBotBrain _bot;
+        private readonly ICubeAdvisor _cubeAdvisor;
         private readonly IMatchNotifier _notifier;
         private readonly MatchRepository _repository;
         private readonly IClock _clock;
@@ -62,6 +63,10 @@ namespace Backgammon.Server.Matches
         private long _graceWhiteGeneration;
         private long _graceBlackGeneration;
         private long _botTimerGeneration;
+        private long _cubeOfferGeneration;
+        private long _preRollGeneration;
+        private bool _cubeOfferAutoRoll;
+        private bool _turnMovesPlayed;
         private bool _started;
         private bool _disposed;
         private bool _ratingApplied;
@@ -74,6 +79,7 @@ namespace Backgammon.Server.Matches
             PlayerDto black,
             IGameRules rules,
             IBotBrain bot,
+            ICubeAdvisor cubeAdvisor,
             IMatchNotifier notifier,
             MatchRepository repository,
             IClock clock,
@@ -86,6 +92,7 @@ namespace Backgammon.Server.Matches
             _black = black ?? throw new ArgumentNullException(nameof(black));
             _rules = rules ?? throw new ArgumentNullException(nameof(rules));
             _bot = bot ?? throw new ArgumentNullException(nameof(bot));
+            _cubeAdvisor = cubeAdvisor ?? new HeuristicCubeAdvisor();
             _notifier = notifier ?? throw new ArgumentNullException(nameof(notifier));
             _repository = repository ?? throw new ArgumentNullException(nameof(repository));
             _clock = clock ?? throw new ArgumentNullException(nameof(clock));
@@ -170,6 +177,36 @@ namespace Backgammon.Server.Matches
         public Task<TurnResultDto> SubmitTurnAsync(string playerId, TurnSubmissionDto submission, CancellationToken cancellationToken)
         {
             return RequestAsync<TurnResultDto>(new TurnMessage(playerId, submission), cancellationToken);
+        }
+
+        /// <summary>Offers the doubling cube. Only the side on turn, before playing a checker, may offer.</summary>
+        public Task<MatchStateDto> OfferDoubleAsync(string playerId, int expectedStateVersion, CancellationToken cancellationToken)
+        {
+            return RequestAsync<MatchStateDto>(new CubeOfferMessage(playerId, expectedStateVersion), cancellationToken);
+        }
+
+        /// <summary>Accepts or declines the pending cube offer.</summary>
+        public Task<MatchStateDto> RespondToDoubleAsync(string playerId, int expectedStateVersion, bool accept, CancellationToken cancellationToken)
+        {
+            return RequestAsync<MatchStateDto>(new CubeResponseMessage(playerId, expectedStateVersion, accept), cancellationToken);
+        }
+
+        /// <summary>Rolls the dice for the caller when the match is in manual-roll mode.</summary>
+        public Task<MatchStateDto> RollDiceAsync(string playerId, int expectedStateVersion, CancellationToken cancellationToken)
+        {
+            return RequestAsync<MatchStateDto>(new RollDiceMessage(playerId, expectedStateVersion), cancellationToken);
+        }
+
+        /// <summary>Resigns the match; the opponent wins immediately.</summary>
+        public Task<MatchStateDto> ResignAsync(string playerId, int expectedStateVersion, CancellationToken cancellationToken)
+        {
+            return RequestAsync<MatchStateDto>(new ResignMessage(playerId, expectedStateVersion), cancellationToken);
+        }
+
+        /// <summary>Changes the roll mode while the match is running.</summary>
+        public Task<MatchStateDto> SetAutoRollAsync(string playerId, int expectedStateVersion, bool autoRoll, CancellationToken cancellationToken)
+        {
+            return RequestAsync<MatchStateDto>(new SetAutoRollMessage(playerId, expectedStateVersion, autoRoll), cancellationToken);
         }
 
         public Task<MatchSnapshotDto> LeaveAsync(string playerId, CancellationToken cancellationToken)
@@ -275,6 +312,30 @@ namespace Backgammon.Server.Matches
                 case TurnMessage turn:
                     await HandleTurnAsync(turn).ConfigureAwait(false);
                     break;
+                case CubeOfferMessage cubeOffer:
+                    await HandleCubeOfferAsync(cubeOffer).ConfigureAwait(false);
+                    break;
+                case RollDiceMessage roll:
+                    await HandleRollDiceAsync(roll).ConfigureAwait(false);
+                    break;
+                case PreRollWindowExpiredMessage preRoll:
+                    await HandlePreRollWindowExpiredAsync(preRoll).ConfigureAwait(false);
+                    break;
+                case ResignMessage resign:
+                    await HandleResignAsync(resign).ConfigureAwait(false);
+                    break;
+                case SetAutoRollMessage autoRoll:
+                    await HandleSetAutoRollAsync(autoRoll).ConfigureAwait(false);
+                    break;
+                case CubeResponseMessage cubeResponse:
+                    await HandleCubeResponseAsync(cubeResponse).ConfigureAwait(false);
+                    break;
+                case CubeOfferTimeoutMessage cubeTimeout:
+                    await HandleCubeOfferTimeoutAsync(cubeTimeout).ConfigureAwait(false);
+                    break;
+                case BotCubeResponseMessage botCube:
+                    await HandleBotCubeResponseAsync(botCube).ConfigureAwait(false);
+                    break;
                 case LeaveMessage leave:
                     await HandleLeaveAsync(leave).ConfigureAwait(false);
                     break;
@@ -297,7 +358,7 @@ namespace Backgammon.Server.Matches
                     await FinishMatchAsync(CheckerColor.None, abort.Reason).ConfigureAwait(false);
                     break;
                 case StartMessage _:
-                    await BeginTurnAsync().ConfigureAwait(false);
+                    await StartOpeningRollAsync().ConfigureAwait(false);
                     break;
                 case RestoredMessage _:
                     await HandleRestoredAsync().ConfigureAwait(false);
@@ -329,8 +390,35 @@ namespace Backgammon.Server.Matches
             {
                 _state.IsPaused = false;
                 _state.StateVersion++;
-                StartTurnTimer();
+
+                // A pending cube offer owns the clock; only start the turn timer when the
+                // offerer is actually free to roll and move.
+                if (_state.CubeOffer is not null)
+                {
+                    StartCubeOfferTimer();
+                    StartCubeOfferContinuation();
+                }
+                else
+                {
+                    StartTurnTimer();
+                }
+
                 Broadcast(MatchEventKind.PlayerReconnected, message.PlayerId, includeState: true);
+
+                if (_state.AwaitingRoll)
+                {
+                    // Manual-roll mode: re-announce the pending roll so the client shows the button.
+                    Broadcast(MatchEventKind.AwaitingRoll, PlayerIdOf(_state.Turn), includeState: false);
+                }
+                else if (!_state.HasRolled && _state.Dice is null && _state.CubeOffer is null)
+                {
+                    var currentPlayer = _state.Turn == CheckerColor.White ? _white : _black;
+                    if (_state.AutoRoll || currentPlayer.IsBot)
+                    {
+                        Broadcast(MatchEventKind.AwaitingCube, PlayerIdOf(_state.Turn), includeState: true);
+                        SchedulePreRollRoll();
+                    }
+                }
 
                 // The disconnect cancelled the pending bot turn / no-move pass; the
                 // current player's turn continuation must be scheduled again or the
@@ -382,6 +470,13 @@ namespace Backgammon.Server.Matches
 
             CancelTurnTimer();
             CancelBotTimer();
+            CancelCubeOfferTimer();
+            CancelPreRollRoll();
+
+            if (_state.CubeOffer is not null)
+            {
+                _state.CubeOffer.DeadlineUnixMs = 0;
+            }
 
             _state.IsPaused = true;
             _state.TurnDeadlineUnixMs = 0;
@@ -432,6 +527,24 @@ namespace Backgammon.Server.Matches
 
             CancelTurnTimer();
             CancelBotTimer();
+            CancelCubeOfferTimer();
+
+            // A restored match resumes paused; an offer that was pending when the server stopped
+            // is dropped so nobody answers a question whose deadline is long gone.
+            if (_state.CubeOffer is not null)
+            {
+                _state.CubeOffer = null;
+            }
+
+            if (_state.CubeValue <= 0)
+            {
+                _state.CubeValue = 1;
+            }
+
+            if (_state.GamesWon is null || _state.GamesWon.Length < 2)
+            {
+                _state.GamesWon = new int[2];
+            }
 
             _state.IsPaused = true;
             _state.TurnDeadlineUnixMs = 0;
@@ -489,6 +602,16 @@ namespace Backgammon.Server.Matches
                 throw new GameException(ErrorCode.NotYourTurn, "It is not your turn.");
             }
 
+            if (_state.CubeOffer is not null)
+            {
+                throw new GameException(ErrorCode.CubeNotAllowed, "Answer the pending cube offer first.");
+            }
+
+            if (_state.AwaitingRoll)
+            {
+                throw new GameException(ErrorCode.RollNotRequired, "Roll the dice before playing a turn.");
+            }
+
             if (_state.IsPaused)
             {
                 throw new GameException(ErrorCode.OpponentDisconnected, "Play is paused while a player is disconnected.");
@@ -519,6 +642,11 @@ namespace Backgammon.Server.Matches
             var now = _clock.UtcNow;
             _state.Board = result.Board;
             _state.StateVersion++;
+            if ((submission.Moves?.Length ?? 0) > 0)
+            {
+                _turnMovesPlayed = true;
+            }
+
             if (color == CheckerColor.White)
             {
                 if (!message.IsServerGenerated)
@@ -573,6 +701,322 @@ namespace Backgammon.Server.Matches
             }
 
             await StartNextTurnAsync().ConfigureAwait(false);
+        }
+
+        // ---------------------------------------------------------------------
+        // Doubling cube
+        // ---------------------------------------------------------------------
+
+        private async Task HandleCubeOfferAsync(CubeOfferMessage message)
+        {
+            var color = ColorOf(message.PlayerId);
+            RequireCubePhase();
+            RequireCubeVersion(message.ExpectedStateVersion);
+
+            if (color != _state.Turn)
+            {
+                throw new GameException(ErrorCode.NotYourTurn, "It is not your turn.");
+            }
+
+            if (_state.CubeOffer is not null)
+            {
+                throw new GameException(ErrorCode.CubeNotAllowed, "A cube offer is already pending.");
+            }
+
+            if (_state.IsPaused)
+            {
+                throw new GameException(ErrorCode.OpponentDisconnected, "Play is paused while a player is disconnected.");
+            }
+
+            if (!DoublingCube.CanOffer(_state, color))
+            {
+                throw new GameException(
+                    ErrorCode.CubeNotAllowed,
+                    _state.HasRolled
+                        ? "The cube must be offered before the dice are rolled."
+                        : "The cube cannot be offered now.");
+            }
+
+            await CreateCubeOfferAsync(color).ConfigureAwait(false);
+            message.Complete(CloneState());
+        }
+
+        /// <summary>
+        /// Opens a pending offer for <paramref name="offerer"/>. Shared by the human hub call
+        /// and the bot's automatic double.
+        /// </summary>
+        private async Task CreateCubeOfferAsync(CheckerColor offerer)
+        {
+            _cubeOfferAutoRoll = _state.AutoRoll;
+            _state.CubeOffer = new CubeOfferDto
+            {
+                OfferedBy = offerer,
+                CurrentValue = _state.CubeValue <= 0 ? 1 : _state.CubeValue,
+                OfferedValue = DoublingCube.OfferedValue(_state.CubeValue),
+            };
+            _state.StateVersion++;
+            CancelTurnTimer();
+            CancelPreRollRoll();
+            StartCubeOfferTimer();
+            StartCubeOfferContinuation();
+
+            Broadcast(MatchEventKind.CubeOffered, PlayerIdOf(offerer), includeState: true);
+            await PersistAsync().ConfigureAwait(false);
+        }
+
+        private async Task HandleCubeResponseAsync(CubeResponseMessage message)
+        {
+            var color = ColorOf(message.PlayerId);
+            RequireCubePhase();
+            RequireCubeVersion(message.ExpectedStateVersion);
+
+            var offer = _state.CubeOffer;
+            if (offer is null)
+            {
+                throw new GameException(ErrorCode.NoPendingCubeOffer, "There is no cube offer to answer.");
+            }
+
+            if (color == offer.OfferedBy)
+            {
+                throw new GameException(ErrorCode.CubeNotAllowed, "The offerer cannot answer their own offer.");
+            }
+
+            if (_state.IsPaused)
+            {
+                throw new GameException(ErrorCode.OpponentDisconnected, "Play is paused while a player is disconnected.");
+            }
+
+            var state = ResolveCubeOffer(offer, message.Accept);
+            message.Complete(state);
+            await PersistAsync().ConfigureAwait(false);
+
+            if (!message.Accept)
+            {
+                // A pass ends the current game for the current stake; the offerer wins.
+                await AwardGameAsync(offer.OfferedBy, offer.CurrentValue, MatchEndReason.CubeDeclined).ConfigureAwait(false);
+                return;
+            }
+
+            // Taken: the cube doubled and the answerer owns it. The offerer rolled nothing yet
+            // (the cube is offered pre-roll), so the turn starts with a fresh roll.
+            await ResumeTurnAfterCubeAsync().ConfigureAwait(false);
+        }
+
+        private async Task HandleCubeOfferTimeoutAsync(CubeOfferTimeoutMessage message)
+        {
+            if (message.Generation != Volatile.Read(ref _cubeOfferGeneration))
+            {
+                return;
+            }
+
+            if (_state.CubeOffer is null || _state.IsPaused)
+            {
+                return;
+            }
+
+            // Stalling must not avoid the raise: the cube is taken on the responder's behalf.
+            var offer = _state.CubeOffer;
+            ResolveCubeOffer(offer, accept: true);
+            await PersistAsync().ConfigureAwait(false);
+            await ResumeTurnAfterCubeAsync().ConfigureAwait(false);
+        }
+
+        private async Task HandleBotCubeResponseAsync(BotCubeResponseMessage message)
+        {
+            if (message.Generation != Volatile.Read(ref _cubeOfferGeneration))
+            {
+                return;
+            }
+
+            var offer = _state.CubeOffer;
+            if (offer is null || _state.IsPaused)
+            {
+                return;
+            }
+
+            var responder = ResponderOf(offer);
+            var responderPlayer = responder == CheckerColor.White ? _white : _black;
+            if (!responderPlayer.IsBot)
+            {
+                return;
+            }
+
+            ResolveCubeOffer(offer, message.Accept);
+            await PersistAsync().ConfigureAwait(false);
+
+            if (!message.Accept)
+            {
+                await AwardGameAsync(offer.OfferedBy, offer.CurrentValue, MatchEndReason.CubeDeclined).ConfigureAwait(false);
+                return;
+            }
+
+            await ResumeTurnAfterCubeAsync().ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Continues the offerer's turn after a cube was taken. The cube is offered before the
+        /// dice are rolled, so the turn restarts: it rolls now (or waits for a manual roll).
+        /// </summary>
+        private async Task ResumeTurnAfterCubeAsync()
+        {
+            // Keep the roll mode in which the offer was made until the answer is resolved.
+            // This prevents a settings toggle from changing the pending turn's semantics.
+            _state.AutoRoll = _cubeOfferAutoRoll;
+            _state.StateVersion++;
+
+            // The cube is always offered before the dice are rolled, so a taken cube starts the
+            // offerer's turn from scratch: BeginTurnAsync rolls (or waits for a manual roll).
+            // No second pre-roll window: the player just doubled, rolling now is expected.
+            await BeginTurnAsync(allowCubeOffer: false, allowPreRollWindow: false).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Applies the answer to a pending offer: taking doubles the cube and hands it to the
+        /// responder; passing leaves the value alone. Returns the resulting state snapshot.
+        /// </summary>
+        private MatchStateDto ResolveCubeOffer(CubeOfferDto offer, bool accept)
+        {
+            var responder = ResponderOf(offer);
+
+            if (accept)
+            {
+                _state.CubeValue = offer.OfferedValue;
+                _state.CubeOwner = responder;
+            }
+
+            _state.CubeOffer = null;
+            _state.StateVersion++;
+            CancelCubeOfferTimer();
+
+            Broadcast(
+                accept ? MatchEventKind.CubeAccepted : MatchEventKind.CubeDeclined,
+                accept ? PlayerIdOf(responder) : PlayerIdOf(offer.OfferedBy),
+                includeState: true);
+
+            return CloneState();
+        }
+
+        private static CheckerColor ResponderOf(CubeOfferDto offer)
+        {
+            return offer.OfferedBy == CheckerColor.White ? CheckerColor.Black : CheckerColor.White;
+        }
+
+        private string PlayerIdOf(CheckerColor color)
+        {
+            return color == CheckerColor.White ? _white.PlayerId : _black.PlayerId;
+        }
+
+        private void RequireCubePhase()
+        {
+            if (_state.Phase == MatchPhase.Finished)
+            {
+                throw new GameException(ErrorCode.MatchFinished, "The match has already finished.");
+            }
+
+            if (_state.Phase == MatchPhase.Aborted)
+            {
+                throw new GameException(ErrorCode.MatchAborted, "The match was aborted.");
+            }
+
+            if (_state.Phase != MatchPhase.Playing)
+            {
+                throw new GameException(ErrorCode.InvalidRequest, "The match is not in progress.");
+            }
+        }
+
+        private void RequireCubeVersion(int expectedStateVersion)
+        {
+            if (expectedStateVersion != _state.StateVersion)
+            {
+                throw new GameException(ErrorCode.StaleStateVersion, "Your view of the match is out of date; a snapshot follows.");
+            }
+        }
+
+        /// <summary>
+        /// Drives the actor's side of a pending offer: a bot responder answers on its own, a
+        /// disconnected responder has its offer auto-accepted, and a human is left to answer.
+        /// </summary>
+        private void StartCubeOfferContinuation()
+        {
+            var offer = _state.CubeOffer;
+            if (offer is null)
+            {
+                return;
+            }
+
+            var responder = ResponderOf(offer);
+            var responderPlayer = responder == CheckerColor.White ? _white : _black;
+
+            if (responderPlayer.IsBot)
+            {
+                ScheduleBotCubeResponse(offer);
+            }
+        }
+
+        private void ScheduleBotCubeResponse(CubeOfferDto offer)
+        {
+            var generation = _cubeOfferGeneration;
+            var accept = ChooseBotCubeAnswer(offer);
+            var delayMs = _options.BotDelayMs;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (delayMs > 0)
+                    {
+                        await Task.Delay(delayMs, _shutdown.Token).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                _channel.Writer.TryWrite(new BotCubeResponseMessage(generation, accept));
+            });
+        }
+
+        /// <summary>
+        /// Bot's cube answer, delegated to the cube adviser. The board is a pre-roll position
+        /// here, so the adviser sees exactly the position the offline client evaluates.
+        /// </summary>
+        private bool ChooseBotCubeAnswer(CubeOfferDto offer)
+        {
+            var responder = ResponderOf(offer);
+
+            // ShouldTake is framed from the responder's side, which is the answering player.
+            return _cubeAdvisor.ShouldTake(_state.Board, _state, responder);
+        }
+
+        private void StartCubeOfferTimer()
+        {
+            var generation = Interlocked.Increment(ref _cubeOfferGeneration);
+            var delay = TimeSpan.FromSeconds(_options.CubeOfferSeconds);
+            if (_state.CubeOffer is not null)
+            {
+                _state.CubeOffer.DeadlineUnixMs = _clock.UtcNow.Add(delay).ToUnixTimeMilliseconds();
+            }
+
+            var token = _shutdown.Token;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(delay, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                _channel.Writer.TryWrite(new CubeOfferTimeoutMessage(generation));
+            });
+        }
+
+        private void CancelCubeOfferTimer()
+        {
+            Interlocked.Increment(ref _cubeOfferGeneration);
         }
 
         private async Task HandleTurnTimeoutAsync(TurnTimeoutMessage message)
@@ -652,8 +1096,7 @@ namespace Backgammon.Server.Matches
             await HandleTurnAsync(turn).ConfigureAwait(false);
         }
 
-        private void HandleQuickChat(QuickChatMessage message)
-        {
+        private void HandleQuickChat(QuickChatMessage message)        {
             var color = ColorOf(message.PlayerId);
             if (_state.Phase != MatchPhase.Playing && _state.Phase != MatchPhase.WaitingForOpponent)
             {
@@ -690,7 +1133,258 @@ namespace Backgammon.Server.Matches
             await BeginTurnAsync().ConfigureAwait(false);
         }
 
-        private async Task BeginTurnAsync()
+        /// <summary>
+        /// Tournament opening: both sides roll one die, the higher die starts and plays both
+        /// dice; equal rolls are repeated. The winner's turn then begins normally.
+        /// </summary>
+        /// <remarks>
+        /// Before this the server always started white, so the same seat moved first in every
+        /// match. The opening roll is authoritative server-side (cryptographic RNG) and is
+        /// published in <see cref="MatchStateDto.OpeningRoll"/> so the client can show it.
+        /// </remarks>
+        private async Task StartOpeningRollAsync()
+        {
+            _turnMovesPlayed = false;
+            _state.HasRolled = false;
+            _state.Dice = null;
+            _state.AwaitingRoll = false;
+
+            if (!_options.OpeningRollEnabled)
+            {
+                // Legacy/deterministic behaviour: white starts with a fresh roll.
+                _state.Turn = CheckerColor.White;
+                _state.OpeningRoll = null;
+                await BeginTurnAsync().ConfigureAwait(false);
+                return;
+            }
+
+            byte whiteDie = 1;
+            byte blackDie = 1;
+            for (var attempt = 0; attempt < 64 && whiteDie == blackDie; attempt++)
+            {
+                var roll = _dice.Roll();
+                whiteDie = roll.Die1;
+                blackDie = roll.Die2;
+            }
+
+            if (whiteDie == blackDie)
+            {
+                // A deterministic roller that keeps returning doubles must not hang the match;
+                // fall back to alternating the starting seat.
+                blackDie = (byte)(whiteDie == 6 ? 5 : whiteDie + 1);
+            }
+
+            var startingSide = whiteDie > blackDie ? CheckerColor.White : CheckerColor.Black;
+
+            _state.Turn = startingSide;
+            _state.OpeningRoll = new OpeningRollDto
+            {
+                WhiteDie = whiteDie,
+                BlackDie = blackDie,
+                StartingSide = startingSide,
+            };
+            _state.IsPaused = false;
+            _state.StateVersion++;
+
+            Broadcast(MatchEventKind.OpeningRolled, PlayerIdOf(startingSide), includeState: true);
+            await PersistAsync().ConfigureAwait(false);
+
+            // The opening dice are the winner's first turn: give them to the turn machinery by
+            // marking the roll as done so BeginTurnAsync does not roll a fresh pair.
+            await BeginTurnWithOpeningDiceAsync(whiteDie, blackDie).ConfigureAwait(false);
+        }
+
+        /// <summary>Starts the first turn using the dice produced by the opening roll.</summary>
+        private async Task BeginTurnWithOpeningDiceAsync(byte lowDie, byte highDie)
+        {
+            _turnMovesPlayed = false;
+            _state.HasRolled = false;
+
+            var currentPlayer = _state.Turn == CheckerColor.White ? _white : _black;
+            if (!_state.AutoRoll && !currentPlayer.IsBot)
+            {
+                // Manual mode: the starting player confirms the already published opening dice.
+                _state.Dice = null;
+                _state.AwaitingRoll = true;
+                _state.StateVersion++;
+                StartTurnTimer();
+                Broadcast(MatchEventKind.AwaitingRoll, PlayerIdOf(_state.Turn), includeState: true);
+                await PersistAsync().ConfigureAwait(false);
+                return;
+            }
+
+            var isDouble = lowDie == highDie;
+            _state.Dice = new DiceRollDto
+            {
+                Die1 = lowDie,
+                Die2 = highDie,
+                IsDouble = isDouble,
+                Remaining = isDouble
+                    ? new[] { lowDie, lowDie, lowDie, lowDie }
+                    : new[] { lowDie, highDie },
+            };
+            _state.AwaitingRoll = false;
+            _state.HasRolled = true;
+            _state.StateVersion++;
+            _state.IsPaused = false;
+            StartTurnTimer();
+
+            Broadcast(MatchEventKind.TurnStarted, null, includeState: true);
+            await PersistAsync().ConfigureAwait(false);
+            ScheduleTurnContinuation();
+        }
+
+        /// <summary>Confirms the published opening dice without rolling a second pair.</summary>
+        private Task StartTurnWithOpeningDiceAsync()
+        {
+            var opening = _state.OpeningRoll;
+            if (opening is null)
+            {
+                return Task.CompletedTask;
+            }
+
+            var isDouble = opening.WhiteDie == opening.BlackDie;
+            _state.Dice = new DiceRollDto
+            {
+                Die1 = opening.WhiteDie,
+                Die2 = opening.BlackDie,
+                IsDouble = isDouble,
+                Remaining = isDouble
+                    ? new[] { opening.WhiteDie, opening.WhiteDie, opening.WhiteDie, opening.WhiteDie }
+                    : new[] { opening.WhiteDie, opening.BlackDie },
+            };
+            _state.AwaitingRoll = false;
+            _state.HasRolled = true;
+            _state.StateVersion++;
+            _state.IsPaused = false;
+            StartTurnTimer();
+            return PersistAsync();
+        }
+
+        private async Task BeginTurnAsync(bool allowCubeOffer = true, bool allowPreRollWindow = true)
+        {
+            _turnMovesPlayed = false;
+            _state.HasRolled = false;
+
+            // A bot doubles before rolling: the cube is offered on an unrolled position so no
+            // dice are revealed while the opponent decides.
+            if (allowCubeOffer && ShouldBotOfferNow())
+            {
+                await CreateCubeOfferAsync(_state.Turn).ConfigureAwait(false);
+                return;
+            }
+
+            var currentPlayer = _state.Turn == CheckerColor.White ? _white : _black;
+            var manualRoll = !_state.AutoRoll && !currentPlayer.IsBot;
+
+            if (manualRoll)
+            {
+                // Manual mode: the side on turn must call RollDiceAsync. The turn timer still
+                // runs, so stalling costs the same as stalling on a move.
+                _state.Dice = null;
+                _state.AwaitingRoll = true;
+                _state.HasRolled = false;
+                _state.StateVersion++;
+                _state.IsPaused = false;
+                StartTurnTimer();
+
+                Broadcast(MatchEventKind.AwaitingRoll, PlayerIdOf(_state.Turn), includeState: true);
+                await PersistAsync().ConfigureAwait(false);
+                return;
+            }
+
+            _state.AwaitingRoll = false;
+
+            // Auto-roll mode: hold a short pre-roll window for a human so the cube can still be
+            // offered before the dice are seen. Without it, HasRolled is true from the first
+            // moment of the turn and the player could never double.
+            var current = _state.Turn == CheckerColor.White ? _white : _black;
+            if (allowPreRollWindow &&
+                !current.IsBot &&
+                _options.PreRollCubeWindowSeconds > 0 &&
+                DoublingCube.CanOffer(_state, _state.Turn))
+            {
+                await StartPreRollWindowAsync().ConfigureAwait(false);
+                return;
+            }
+
+            await RollAndStartTurnAsync().ConfigureAwait(false);
+            Broadcast(MatchEventKind.TurnStarted, null, includeState: true);
+
+            ScheduleTurnContinuation();
+        }
+
+        /// <summary>
+        /// Opens the short "double before the roll" window: the state stays pre-roll
+        /// (<see cref="MatchStateDto.HasRolled"/> false, no dice) so the client may offer the
+        /// cube, and the dice follow automatically unless an offer or a roll arrives first.
+        /// </summary>
+        private async Task StartPreRollWindowAsync()
+        {
+            _state.AwaitingRoll = false;
+            _state.HasRolled = false;
+            _state.Dice = null;
+            _state.StateVersion++;
+            _state.IsPaused = false;
+            StartTurnTimer();
+
+            Broadcast(MatchEventKind.AwaitingCube, PlayerIdOf(_state.Turn), includeState: true);
+            SchedulePreRollRoll();
+            await PersistAsync().ConfigureAwait(false);
+        }
+
+        /// <summary>Schedules the automatic roll that closes the pre-roll window.</summary>
+        private void SchedulePreRollRoll()
+        {
+            var generation = Interlocked.Increment(ref _preRollGeneration);
+            var delay = TimeSpan.FromSeconds(_options.PreRollCubeWindowSeconds);
+            var token = _shutdown.Token;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(delay, token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                _channel.Writer.TryWrite(new PreRollWindowExpiredMessage(generation));
+            });
+        }
+
+        private void CancelPreRollRoll()
+        {
+            Interlocked.Increment(ref _preRollGeneration);
+        }
+
+        /// <summary>Dice are rolled when the pre-roll window closes without a cube offer.</summary>
+        private async Task HandlePreRollWindowExpiredAsync(PreRollWindowExpiredMessage message)
+        {
+            if (message.Generation != Volatile.Read(ref _preRollGeneration))
+            {
+                return;
+            }
+
+            if (_state.Phase != MatchPhase.Playing || _state.IsPaused || _state.AwaitingRoll)
+            {
+                return;
+            }
+
+            if (_state.HasRolled || _state.CubeOffer is not null || _state.Dice is not null)
+            {
+                return;
+            }
+
+            await RollAndStartTurnAsync().ConfigureAwait(false);
+            Broadcast(MatchEventKind.TurnStarted, null, includeState: true);
+            ScheduleTurnContinuation();
+        }
+
+        /// <summary>Rolls the dice and publishes the resulting position for the side on turn.</summary>
+        private async Task RollAndStartTurnAsync()
         {
             var (die1, die2) = _dice.Roll();
             var isDouble = die1 == die2;
@@ -706,39 +1400,264 @@ namespace Backgammon.Server.Matches
                 Remaining = remaining,
             };
 
+            _state.AwaitingRoll = false;
+            _state.HasRolled = true;
             _state.StateVersion++;
             _state.IsPaused = false;
             StartTurnTimer();
-
             var now = _clock.UtcNow;
             await _repository.SaveDiceAsync(BuildEntity(now, finished: false), die1, die2, isDouble, _shutdown.Token).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Handles a manual roll. Rejects the call when the match auto-rolls, when it is not
+        /// the caller's turn, or when the dice are already out.
+        /// </summary>
+        private async Task HandleRollDiceAsync(RollDiceMessage message)
+        {
+            var color = ColorOf(message.PlayerId);
+            RequireCubePhase();
+            RequireCubeVersion(message.ExpectedStateVersion);
+
+            if (color != _state.Turn)
+            {
+                throw new GameException(ErrorCode.NotYourTurn, "It is not your turn.");
+            }
+
+            if (_state.IsPaused)
+            {
+                throw new GameException(ErrorCode.OpponentDisconnected, "Play is paused while a player is disconnected.");
+            }
+
+            if (!_state.AwaitingRoll || _state.Dice is not null)
+            {
+                throw new GameException(ErrorCode.RollNotRequired, "The dice are already rolled.");
+            }
+
+            if (_state.CubeOffer is not null)
+            {
+                throw new GameException(ErrorCode.CubeNotAllowed, "Answer the pending cube offer first.");
+            }
+
+            if (_state.OpeningRoll is not null)
+            {
+                await StartTurnWithOpeningDiceAsync().ConfigureAwait(false);
+            }
+            else
+            {
+                await RollAndStartTurnAsync().ConfigureAwait(false);
+            }
 
             Broadcast(MatchEventKind.TurnStarted, null, includeState: true);
 
+            message.Complete(CloneState());
             ScheduleTurnContinuation();
+        }
+
+        /// <summary>
+        /// Handles a resignation: the opponent wins the <b>current game</b> for the current
+        /// stake. In a multi-game match the match continues; the match only ends when the
+        /// resignation also decides it. Allowed during play and while a cube offer is pending.
+        /// </summary>
+        private async Task HandleResignAsync(ResignMessage message)
+        {
+            var color = ColorOf(message.PlayerId);
+
+            if (_state.Phase == MatchPhase.Finished)
+            {
+                throw new GameException(ErrorCode.MatchFinished, "The match has already finished.");
+            }
+
+            if (_state.Phase == MatchPhase.Aborted)
+            {
+                throw new GameException(ErrorCode.MatchAborted, "The match was aborted.");
+            }
+
+            if (_state.Phase != MatchPhase.Playing)
+            {
+                throw new GameException(ErrorCode.InvalidRequest, "The match is not in progress.");
+            }
+
+            RequireCubeVersion(message.ExpectedStateVersion);
+
+            var winner = color == CheckerColor.White ? CheckerColor.Black : CheckerColor.White;
+            var stake = CurrentStake();
+
+            // A pending offer is dropped: the resigner concedes the game, not the cube.
+            _state.CubeOffer = null;
+            _state.StateVersion++;
+
+            // AwardGameAsync keeps the match alive when more games are needed, so a resign in
+            // a best-of match only ends the current game.
+            await AwardGameAsync(winner, stake, MatchEndReason.Resignation).ConfigureAwait(false);
+
+            message.Complete(CloneState());
+        }
+
+        /// <summary>
+        /// Switches the roll mode at any point in the match. Turning auto-roll on while a
+        /// manual roll is pending rolls right away so the game cannot stall.
+        /// </summary>
+        private async Task HandleSetAutoRollAsync(SetAutoRollMessage message)
+        {
+            ColorOf(message.PlayerId);
+            RequireCubePhase();
+            RequireCubeVersion(message.ExpectedStateVersion);
+
+            if (_state.AutoRoll == message.AutoRoll)
+            {
+                message.Complete(CloneState());
+                return;
+            }
+
+            _state.AutoRoll = message.AutoRoll;
+            _state.StateVersion++;
+
+            var currentPlayer = _state.Turn == CheckerColor.White ? _white : _black;
+            var humanNeedsManualRoll = !_state.AutoRoll && !currentPlayer.IsBot;
+            if (humanNeedsManualRoll &&
+                !_state.HasRolled &&
+                !_state.AwaitingRoll &&
+                _state.CubeOffer is null &&
+                _state.Dice is null)
+            {
+                CancelPreRollRoll();
+                _state.AwaitingRoll = true;
+                _state.StateVersion++;
+                Broadcast(MatchEventKind.AwaitingRoll, PlayerIdOf(_state.Turn), includeState: true);
+                message.Complete(CloneState());
+                await PersistAsync().ConfigureAwait(false);
+                return;
+            }
+
+            if (_state.AutoRoll &&
+                _state.AwaitingRoll &&
+                !_state.IsPaused &&
+                _state.CubeOffer is null &&
+                _state.Dice is null)
+            {
+                if (_state.OpeningRoll is not null)
+                {
+                    await StartTurnWithOpeningDiceAsync().ConfigureAwait(false);
+                }
+                else
+                {
+                    await RollAndStartTurnAsync().ConfigureAwait(false);
+                }
+
+                Broadcast(MatchEventKind.TurnStarted, null, includeState: true);
+                message.Complete(CloneState());
+                ScheduleTurnContinuation();
+                return;
+            }
+
+            Broadcast(MatchEventKind.StateResync, message.PlayerId, includeState: true);
+            message.Complete(CloneState());
         }
 
         private async Task FinishGameAsync(MatchOutcome outcome)
         {
-            var winnerIndex = outcome.Winner == CheckerColor.White ? 0 : 1;
-            _state.Score[winnerIndex] += outcome.Points;
+            // The game is played for the cube: gammon/backgammon points are multiplied by it.
+            await AwardGameAsync(outcome.Winner, outcome.Points * CurrentStake(), MatchEndReason.CheckersBorneOff).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Awards <paramref name="points"/> to <paramref name="winner"/> and either finishes the
+        /// match or resets the board and the cube for the next game. Used by a normal checker
+        /// finish, a declined double and a resignation.
+        /// </summary>
+        private async Task AwardGameAsync(CheckerColor winner, int points, MatchEndReason gameEndReason)
+        {
+            if (winner == CheckerColor.None)
+            {
+                return;
+            }
+
+            var winnerIndex = winner == CheckerColor.White ? 0 : 1;
+
+            // In best-of mode a game is won as a game, not as cube points: the point score is
+            // kept equal to the games won so the client display can never show a score above
+            // the match target while the match is still running.
+            if (_state.MatchMode == MatchLengthMode.GameCount)
+            {
+                if (_state.GamesWon is null || _state.GamesWon.Length < 2)
+                {
+                    _state.GamesWon = new int[2];
+                }
+
+                _state.GamesWon[winnerIndex]++;
+                _state.Score[winnerIndex] = _state.GamesWon[winnerIndex];
+                _state.TargetPoints = _state.GamesToWin > 0 ? _state.GamesToWin : _state.TargetPoints;
+            }
+            else
+            {
+                _state.Score[winnerIndex] += points;
+            }
+
+            _state.CubeOffer = null;
+
             _state.StateVersion++;
 
             Broadcast(MatchEventKind.TurnApplied, null, includeState: true);
 
-            if (_state.Score[winnerIndex] >= _state.TargetPoints)
+            if (MatchIsDecided(winnerIndex))
             {
-                await FinishMatchAsync(outcome.Winner, MatchEndReason.CheckersBorneOff).ConfigureAwait(false);
+                await FinishMatchAsync(winner, gameEndReason).ConfigureAwait(false);
                 return;
             }
 
-            // Next game in the same match: reset the board, loser starts.
+            // Next game in the same match: reset the board and the cube, loser starts.
+            // Backgammon rules: the loser of a game moves first in the next one.
+            var wasCrawford = _state.IsCrawfordGame;
             _state.Board = _rules.CreateInitialBoard();
-            _state.Turn = outcome.Winner == CheckerColor.White ? CheckerColor.Black : CheckerColor.White;
+            _state.Turn = winner == CheckerColor.White ? CheckerColor.Black : CheckerColor.White;
             _state.Dice = null;
+            _state.HasRolled = false;
+            _state.OpeningRoll = null;
+            _state.CubeValue = 1;
+            _state.CubeOwner = CheckerColor.None;
+            _state.IsCrawfordGame = DetectCrawford(wasCrawford);
             _state.StateVersion++;
 
             await BeginTurnAsync().ConfigureAwait(false);
+        }
+
+        /// <summary>True when the given side has won the match under the configured rule.</summary>
+        private bool MatchIsDecided(int winnerIndex)
+        {
+            if (_state.MatchMode == MatchLengthMode.GameCount)
+            {
+                return _state.GamesWon.Length > winnerIndex && _state.GamesWon[winnerIndex] >= _state.GamesToWin;
+            }
+
+            return _state.Score[winnerIndex] >= _state.TargetPoints;
+        }
+
+        /// <summary>Points the current game is played for.</summary>
+        private int CurrentStake()
+        {
+            var value = _state.CubeOffer != null ? _state.CubeOffer.CurrentValue : _state.CubeValue;
+            return value <= 0 ? 1 : value;
+        }
+
+        /// <summary>
+        /// The game right after either side reaches target-1 is the Crawford game, where the
+        /// cube may not be used. It is played exactly once per match.
+        /// </summary>
+        private bool DetectCrawford(bool wasCrawford)
+        {
+            if (wasCrawford)
+            {
+                _state.CrawfordPlayed = true;
+            }
+
+            if (_state.CrawfordPlayed)
+            {
+                return false;
+            }
+
+            var target = _state.TargetPoints;
+            return target > 1 && (_state.Score[0] == target - 1 || _state.Score[1] == target - 1);
         }
 
         private async Task FinishMatchAsync(CheckerColor winner, MatchEndReason reason)
@@ -870,15 +1789,209 @@ namespace Backgammon.Server.Matches
                 return;
             }
 
+            // A pending cube offer blocks play until it is answered.
+            if (_state.CubeOffer is not null)
+            {
+                return;
+            }
+
             var currentPlayer = _state.Turn == CheckerColor.White ? _white : _black;
             if (currentPlayer.IsBot)
             {
                 ScheduleBotTurn(currentPlayer.PlayerId, _state.Turn, isAutoPass: false);
             }
+            else if (TryScheduleForcedMove(currentPlayer.PlayerId))
+            {
+                // A turn with exactly one legal move played itself; nothing else to do.
+            }
             else if (HasNoLegalMoves())
             {
                 ScheduleNoMovePass(currentPlayer.PlayerId);
             }
+        }
+
+        /// <summary>
+        /// Plays a human turn automatically only when the whole turn is forced, i.e. at every
+        /// step exactly one legal move exists, if the match was created with
+        /// <see cref="MatchStateDto.AutoPlayForcedMoves"/>.
+        /// </summary>
+        /// <remarks>
+        /// <b>Strict by design.</b> A bear-off is never chosen on the player's behalf while an
+        /// alternative exists: with several legal moves the position carries a real decision
+        /// (keep a checker, move inside the home board, hit or not), so the turn is left to the
+        /// player. "Automatic collection" therefore means "nothing else can be played".
+        /// </remarks>
+        /// <returns>True when the turn was scheduled, so the caller must not schedule anything else.</returns>
+        private bool TryScheduleForcedMove(string playerId)
+        {
+            if (!_state.AutoPlayForcedMoves || _state.Dice is null)
+            {
+                return false;
+            }
+
+            var remaining = _state.Dice.Remaining;
+            if (remaining is null || remaining.Length == 0)
+            {
+                return false;
+            }
+
+            var moves = new List<MoveDto>();
+            var board = _state.Board;
+            var left = new List<byte>(remaining);
+
+            while (left.Count > 0)
+            {
+                var legal = _rules.GetLegalMoves(board, _state.Turn, left);
+                if (legal.Count == 0)
+                {
+                    break;
+                }
+
+                // Several dice entries may describe the *same* move: with dice 5 and 6 and a
+                // single checker on the 1-point, "bear it off" appears twice (once per die).
+                // Only genuinely different destinations count as a decision for the player.
+                if (!TryPickAutoStep(legal, out var move) || move is null)
+                {
+                    return false;
+                }
+
+                var applied = _rules.ApplyTurn(board, _state.Turn, left, new[] { move });
+                if (!applied.IsValid)
+                {
+                    return false;
+                }
+
+                moves.Add(move);
+                board = applied.Board;
+                left = new List<byte>(applied.RemainingDice);
+            }
+
+            if (moves.Count == 0)
+            {
+                return false;
+            }
+
+            ScheduleForcedTurn(playerId, moves.ToArray());
+            return true;
+        }
+
+        /// <summary>
+        /// Picks the step the server may play on the player's behalf.
+        /// </summary>
+        /// <remarks>
+        /// Two situations are automatic:
+        /// <list type="bullet">
+        /// <item>every legal step bears a checker off — there is no positional decision left,
+        /// only which die to spend, so collecting is safe;</item>
+        /// <item>the position offers exactly one distinct move (several dice entries may
+        /// describe it, e.g. dice 5 and 6 both bearing off the same single checker).</item>
+        /// </list>
+        /// Anything else is a real choice and is left to the player.
+        /// </remarks>
+        /// <returns>False when the player must decide.</returns>
+        private static bool TryPickAutoStep(IReadOnlyList<MoveDto> legal, out MoveDto? move)
+        {
+            move = null;
+
+            var allBearOff = true;
+            for (var i = 0; i < legal.Count; i++)
+            {
+                if (legal[i].To != BoardStateDto.ToBorneOff)
+                {
+                    allBearOff = false;
+                    break;
+                }
+            }
+
+            if (allBearOff)
+            {
+                // Deterministic: spend the smallest die first so the larger one survives.
+                var best = legal[0];
+                for (var i = 1; i < legal.Count; i++)
+                {
+                    if (legal[i].Die < best.Die)
+                    {
+                        best = legal[i];
+                    }
+                }
+
+                move = best;
+                return true;
+            }
+
+            // Exactly one distinct (from, to) pair means no positional choice exists.
+            var distinct = legal[0];
+            for (var i = 1; i < legal.Count; i++)
+            {
+                if (legal[i].From != distinct.From || legal[i].To != distinct.To)
+                {
+                    return false;
+                }
+            }
+
+            move = distinct;
+            return true;
+        }
+
+        /// <summary>
+        /// Feeds a single forced move through the ordinary bot-turn path so every guard and
+        /// the normal validation still apply.
+        /// </summary>
+        private void ScheduleForcedTurn(string playerId, MoveDto[] moves)
+        {
+            var generation = Interlocked.Increment(ref _botTimerGeneration);
+            var expectedVersion = _state.StateVersion;
+            var clientSeq = Interlocked.Increment(ref _botClientSeq);
+            var delayMs = _options.NoMovePassDelayMs;
+            var token = _shutdown.Token;
+            var captured = moves;
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    if (delayMs > 0)
+                    {
+                        await Task.Delay(delayMs, token).ConfigureAwait(false);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+
+                _channel.Writer.TryWrite(
+                    new BotTurnMessage(playerId, captured, expectedVersion, clientSeq, generation));
+            });
+        }
+
+        /// <summary>True when the side on turn is a bot with a big enough race lead to double.</summary>
+        private bool ShouldBotOfferNow()
+        {
+            if (_state.CubeOffer is not null || !DoublingCube.CanOffer(_state, _state.Turn))
+            {
+                return false;
+            }
+
+            var currentPlayer = _state.Turn == CheckerColor.White ? _white : _black;
+            if (!currentPlayer.IsBot)
+            {
+                return false;
+            }
+
+            var opponent = _state.Turn == CheckerColor.White ? _black : _white;
+            var opponentConnected = _state.Turn == CheckerColor.White ? _blackConnected : _whiteConnected;
+
+            // Never open an offer nobody can answer (opponent not seated yet).
+            if (!opponent.IsBot && !opponentConnected)
+            {
+                return false;
+            }
+
+            // The neural-network cube adviser decides; doubling is only allowed before the
+            // bot has rolled, i.e. while the board is a pre-roll position.
+            var advice = _cubeAdvisor.AdviseOffer(_state.Board, _state, _state.Turn);
+            return advice.ShouldOffer;
         }
 
         /// <summary>True when the player on turn cannot play any of the remaining dice.</summary>
@@ -986,12 +2099,27 @@ namespace Backgammon.Server.Matches
         /// </summary>
         private MatchStateDto CreateBotMatchContext()
         {
+            var score = new[] { _state.Score[0], _state.Score[1] };
+            var target = _state.TargetPoints;
+
+            // In best-of mode the point score can pass the point target, which the vectorizer
+            // rejects ("away <= 0"). Stretch the target so each side still needs one point.
+            var highest = Math.Max(score[0], score[1]);
+            if (highest >= target)
+            {
+                target = highest + 1;
+            }
+
             return new MatchStateDto
             {
                 MatchId = MatchId,
                 StateVersion = _state.StateVersion,
-                Score = new[] { _state.Score[0], _state.Score[1] },
-                TargetPoints = _state.TargetPoints,
+                CubeValue = _state.CubeValue,
+                CubeOwner = _state.CubeOwner,
+                IsCrawfordGame = _state.IsCrawfordGame,
+                CrawfordPlayed = _state.CrawfordPlayed,
+                Score = score,
+                TargetPoints = target,
             };
         }
 
@@ -1000,6 +2128,8 @@ namespace Backgammon.Server.Matches
             CancelTurnTimer();
             CancelGraceTimer();
             CancelBotTimer();
+            CancelCubeOfferTimer();
+            CancelPreRollRoll();
         }
 
         // ---------------------------------------------------------------------
@@ -1049,6 +2179,38 @@ namespace Backgammon.Server.Matches
                 LastClientSeqBlack = _state.LastClientSeqBlack,
                 IsPaused = _state.IsPaused,
                 ServerTimeUnixMs = _clock.UtcNow.ToUnixTimeMilliseconds(),
+                CubeValue = _state.CubeValue <= 0 ? 1 : _state.CubeValue,
+                CubeOwner = _state.CubeOwner,
+                CubeOffer = _state.CubeOffer is null
+                    ? null
+                    : new CubeOfferDto
+                    {
+                        OfferedBy = _state.CubeOffer.OfferedBy,
+                        CurrentValue = _state.CubeOffer.CurrentValue,
+                        OfferedValue = _state.CubeOffer.OfferedValue,
+                        DeadlineUnixMs = _state.CubeOffer.DeadlineUnixMs,
+                    },
+                IsCrawfordGame = _state.IsCrawfordGame,
+                CrawfordPlayed = _state.CrawfordPlayed,
+                MatchMode = _state.MatchMode,
+                GameCount = _state.GameCount,
+                GamesToWin = _state.GamesToWin,
+                GamesWon = _state.GamesWon is null || _state.GamesWon.Length < 2
+                    ? new int[2]
+                    : new[] { _state.GamesWon[0], _state.GamesWon[1] },
+                AwaitingRoll = _state.AwaitingRoll,
+                HasRolled = _state.HasRolled,
+                OpeningRoll = _state.OpeningRoll is null
+                    ? null
+                    : new OpeningRollDto
+                    {
+                        WhiteDie = _state.OpeningRoll.WhiteDie,
+                        BlackDie = _state.OpeningRoll.BlackDie,
+                        StartingSide = _state.OpeningRoll.StartingSide,
+                    },
+                AutoRoll = _state.AutoRoll,
+                AutoPlayForcedMoves = _state.AutoPlayForcedMoves,
+                TurnMovesPlayed = _turnMovesPlayed,
             };
         }
 

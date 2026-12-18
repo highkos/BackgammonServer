@@ -330,7 +330,10 @@ Backgammon.Rules      Backgammon.Rules.TavlaAI   ← TEK buluşma noktası
 | `TavlaAiBoardMapper` | DTO ↔ motor tahtası. **Ayna kuralı:** `dtoIndex = 24 - tavlaPoint`. Bar DTO `-1` ↔ motor `0`/`25`; toplama DTO `24` ↔ motor `25`/`0` |
 | `TavlaAiGameRules` | `IGameRules` — `LegalMoveGenerator` + `BackgammonEngine` |
 | `TavlaAiBotBrain` | `IBotBrain` — `GenerateAfterStates` + puanlayıcı |
-| `ITavlaAiPositionScorer` | Eğitilmiş ONNX ağı için dikiş; bugün `HeuristicPositionScorer` (`heuristic-pip-v1`) |
+| `TavlaAiSearchBotBrain` | Sunucu botu: çevrimdışı istemciyle aynı ONNX ağını `BackgammonSearch` ile oynar (`models/model.onnx`) |
+| `TavlaAiCubeAdvisor` | `ICubeAdvisor` — küp kararları eğitilmiş küp ağından (`models/cube.onnx`, küp ER 0.0026) |
+| `HeuristicCubeAdvisor` | `ICubeAdvisor` — ağ yoksa pip sezgiseliyle küp kararı (geri düşme) |
+| `ITavlaAiPositionScorer` | Heuristik bot için pozisyon puanlayıcı (`heuristic-pip-v1`) |
 | `TavlaAiRulesProvider` | Sunucu fabrikası |
 
 ### Sağlayıcı seçimi
@@ -340,7 +343,7 @@ Backgammon.Rules      Backgammon.Rules.TavlaAI   ← TEK buluşma noktası
 | Değer | Nerede | Ne çalışır |
 | --- | --- | --- |
 | `Placeholder` | `appsettings.json` (geliştirme) | `PlaceholderGameRules` + rastgele bot |
-| `TavlaAI` | `appsettings.Production.json` (canlı) | Gerçek motor + sezgisel bot |
+| `TavlaAI` | `appsettings.Production.json` (canlı) | Gerçek motor + ONNX arama botu (`models/model.onnx`) + ONNX küp ağı (`models/cube.onnx`) |
 
 Bilinmeyen veya kullanılamayan sağlayıcı **açılışı durdurur** (`ValidateRules`).
 Canlı açılış logu:

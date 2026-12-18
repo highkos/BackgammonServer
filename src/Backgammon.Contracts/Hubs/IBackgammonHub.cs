@@ -54,6 +54,33 @@ namespace Backgammon.Contracts.Hubs
         /// <summary>Submits one atomic turn (all sub-moves for the rolled dice).</summary>
         Task<TurnResultDto> SubmitTurnAsync(TurnSubmissionDto submission);
 
+        /// <summary>
+        /// Offers the doubling cube to the opponent. Only the side on turn may offer, and only
+        /// when the cube is centred or owned by the offering side.
+        /// </summary>
+        Task<MatchStateDto> OfferDoubleAsync(CubeOfferRequest request);
+
+        /// <summary>Accepts or declines the opponent's pending cube offer.</summary>
+        Task<MatchStateDto> RespondToDoubleAsync(CubeResponseRequest request);
+
+        /// <summary>
+        /// Rolls the dice for the caller's turn. Only valid when the match was created with
+        /// <c>AutoRoll = false</c>; otherwise the server has already rolled.
+        /// </summary>
+        Task<MatchStateDto> RollDiceAsync(RollDiceRequest request);
+
+        /// <summary>
+        /// Resigns the match. The opponent wins and the outcome is recorded as
+        /// <c>MatchEndReason.Resignation</c>.
+        /// </summary>
+        Task<MatchStateDto> ResignAsync(ResignRequest request);
+
+        /// <summary>
+        /// Switches the roll mode while the match runs. Turning auto-roll off takes effect
+        /// from the next turn; turning it on while a manual roll is pending rolls immediately.
+        /// </summary>
+        Task<MatchStateDto> SetAutoRollAsync(SetAutoRollRequest request);
+
         /// <summary>Sends a predefined quick-chat message to the opponent.</summary>
         Task SendQuickChatAsync(QuickChatMessageDto message);
 

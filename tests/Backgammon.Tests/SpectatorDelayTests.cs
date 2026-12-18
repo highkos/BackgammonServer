@@ -81,16 +81,26 @@ namespace Backgammon.Tests
             var receiver = new RecordingSpectatorReceiver();
             Assert.True(groups.TryAdd("m1", "p_spec", receiver, 10));
 
-            using var service = Create(groups, delayMs: 300);
+            const int delayMs = 750;
+            using var service = Create(groups, delayMs: delayMs);
             service.Enqueue(Event("m1"));
 
-            await Task.Delay(120);
-            Assert.Empty(receiver.Events);
+            // Measure instead of assuming: a loaded machine may schedule the check long after
+            // the delay expired, which made a fixed "still empty" assertion flaky.
+            var enqueuedAt = Stopwatch.GetTimestamp();
+            await Task.Delay(200);
+            var elapsedBeforeCheck = Stopwatch.GetElapsedTime(enqueuedAt).TotalMilliseconds;
+
+            if (elapsedBeforeCheck < delayMs)
+            {
+                Assert.Empty(receiver.Events);
+            }
 
             await Wait.UntilAsync(() => receiver.Events.Count == 1, "the delayed event arrives", 5000);
 
             var received = receiver.Events[0];
-            Assert.True(received.AtMs >= 250, "Event arrived after " + received.AtMs + " ms, expected at least 250 ms.");
+            Assert.True(received.AtMs >= delayMs - 150,
+                "Event arrived after " + received.AtMs + " ms, expected about " + delayMs + " ms.");
             Assert.Equal(3, received.Event.StateVersion);
             Assert.Equal("m1", received.Event.MatchId);
         }

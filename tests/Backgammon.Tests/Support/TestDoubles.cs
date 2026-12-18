@@ -173,11 +173,16 @@ namespace Backgammon.Tests.Support
             DisconnectGraceSeconds = 60,
             BotDelayMs = 0,
             TurnTimeoutRule = TurnTimeoutRule.Forfeit,
+            // The general match tests assume white starts and the roller sequence is
+            // deterministic; opening-roll behaviour has its own dedicated tests.
+            OpeningRollEnabled = false,
         };
 
         private IDiceRoller _dice = new FixedDiceRoller((3, 4));
         private IBotBrain _bot = new PlaceholderBotBrain();
         private IGameRules _rules = new PlaceholderGameRules();
+        private ICubeAdvisor _cubeAdvisor = new HeuristicCubeAdvisor();
+        private Action<MatchStateDto>? _configureState;
         private bool _whiteIsBot;
         private bool _blackIsBot;
 
@@ -210,6 +215,12 @@ namespace Backgammon.Tests.Support
             return this;
         }
 
+        public SessionBuilder WithCubeAdvisor(ICubeAdvisor cubeAdvisor)
+        {
+            _cubeAdvisor = cubeAdvisor;
+            return this;
+        }
+
         public SessionBuilder WithBlackBot()
         {
             _blackIsBot = true;
@@ -228,6 +239,13 @@ namespace Backgammon.Tests.Support
             return this;
         }
 
+        /// <summary>Sets the match-mode fields written into the initial state.</summary>
+        public SessionBuilder WithState(Action<MatchStateDto> configure)
+        {
+            _configureState = configure;
+            return this;
+        }
+
         public MatchSession Build(string matchId = "m_test")
         {
             var white = new PlayerDto { PlayerId = "p_white", DisplayName = "White", IsBot = _whiteIsBot };
@@ -241,8 +259,14 @@ namespace Backgammon.Tests.Support
                 Turn = CheckerColor.White,
                 TargetPoints = _options.TargetPoints,
                 Score = new int[2],
+                CubeValue = 1,
+                CubeOwner = CheckerColor.None,
+                GamesWon = new int[2],
+                AutoRoll = true,
                 TimeRemainingMs = new[] { _options.TotalTimeSeconds * 1000L, _options.TotalTimeSeconds * 1000L },
             };
+
+            _configureState?.Invoke(state);
 
             var session = new MatchSession(
                 state,
@@ -250,6 +274,7 @@ namespace Backgammon.Tests.Support
                 black,
                 _rules,
                 _bot,
+                _cubeAdvisor,
                 _notifier,
                 _database.Repository,
                 _clock,
@@ -267,6 +292,7 @@ namespace Backgammon.Tests.Support
             return new MatchSessionRegistry(
                 _rules,
                 _bot,
+                _cubeAdvisor,
                 _notifier,
                 _database.Repository,
                 _clock,

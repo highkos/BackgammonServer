@@ -24,7 +24,9 @@ namespace Backgammon.TestClient.Harness
         private CancellationTokenSource? _cts;
         private Task? _loop;
         private int _lastSubmittedVersion = -1;
+        private int _lastCubeAnswerVersion = -1;
         private int _turnsPlayed;
+        private int _cubeAnswers;
 
         public AutoPlayer(VirtualPlayer player, int pollIntervalMs = 15)
         {
@@ -33,6 +35,9 @@ namespace Backgammon.TestClient.Harness
         }
 
         public int TurnsPlayed => Volatile.Read(ref _turnsPlayed);
+
+        /// <summary>How many cube offers this player has answered.</summary>
+        public int CubeAnswers => Volatile.Read(ref _cubeAnswers);
 
         /// <summary>Round-trip time of every accepted turn submission, in milliseconds.</summary>
         public IReadOnlyCollection<double> Latencies => _latencies;
@@ -86,8 +91,12 @@ namespace Backgammon.TestClient.Harness
                 return false;
             }
 
-            var color = snapshot.YouAreWhite ? CheckerColor.White : CheckerColor.Black;
-            if (state.Turn != color)
+            if (state.CubeOffer is not null)
+            {
+                return false;
+            }
+
+            var color = snapshot.YouAreWhite ? CheckerColor.White : CheckerColor.Black;            if (state.Turn != color)
             {
                 return false;
             }
@@ -144,7 +153,33 @@ namespace Backgammon.TestClient.Harness
                         }
 
                         var color = snapshot.YouAreWhite ? CheckerColor.White : CheckerColor.Black;
+
+                        // Answer a pending cube offer addressed to this player first.
+                        if (state.CubeOffer is not null &&
+                            state.CubeOffer.OfferedBy != color &&
+                            state.StateVersion != _lastCubeAnswerVersion)
+                        {
+                            _lastCubeAnswerVersion = state.StateVersion;
+                            try
+                            {
+                                await _player.Client.RespondToDoubleAsync(accept: true, cancellationToken).ConfigureAwait(false);
+                                Interlocked.Increment(ref _cubeAnswers);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                return;
+                            }
+                            catch (Exception ex)
+                            {
+                                _lastCubeAnswerVersion = -1;
+                                _player.RecordClientError(ex.Message);
+                            }
+
+                            continue;
+                        }
+
                         if (state.Turn == color &&
+                            state.CubeOffer is null &&
                             !state.IsPaused &&
                             state.Dice is not null &&
                             state.StateVersion != _lastSubmittedVersion)

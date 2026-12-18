@@ -106,6 +106,13 @@ namespace Backgammon.Server.Configuration
         public string? ModelPath { get; set; } = "models/model.onnx";
 
         /// <summary>
+        /// Path to the ONNX doubling-cube model. When present the bot's cube decisions come
+        /// from the network (measured cube ER 0.0026 versus 0.0642 for the closed-form
+        /// adviser). When it is missing the server falls back to the pip heuristic.
+        /// </summary>
+        public string? CubeModelPath { get; set; } = "models/cube.onnx";
+
+        /// <summary>
         /// Optional path to the one-sided bearoff database. When present the bot uses exact
         /// bearoff values, exactly like the offline client.
         /// </summary>
@@ -116,9 +123,17 @@ namespace Backgammon.Server.Configuration
     {
         public const string SectionName = "Match";
 
-        /// <summary>Points needed to win a match.</summary>
+            /// <summary>Points needed to win a match when the player did not choose a length.</summary>
         [Range(1, 25)]
         public int TargetPoints { get; set; } = 5;
+
+            /// <summary>Largest point target a client may request.</summary>
+            [Range(1, 25)]
+            public int MaxTargetPoints { get; set; } = 25;
+
+            /// <summary>Largest best-of game count a client may request.</summary>
+            [Range(1, 21)]
+            public int MaxGameCount { get; set; } = 21;
 
         /// <summary>Per-turn time limit in seconds.</summary>
         [Range(5, 600)]
@@ -153,6 +168,28 @@ namespace Backgammon.Server.Configuration
         /// <summary>Hard cap on how long a bot may compute a turn, in milliseconds.</summary>
         [Range(100, 120000)]
         public int BotComputeTimeoutMs { get; set; } = 10000;
+
+        /// <summary>
+        /// How long a player has to answer a doubling cube offer, in seconds. When the timer
+        /// expires the cube is accepted automatically, so stalling cannot avoid the raise.
+        /// </summary>
+        [Range(5, 600)]
+        public int CubeOfferSeconds { get; set; } = 20;
+
+        /// <summary>
+        /// How long a human keeps the "double before the roll" window open in auto-roll mode,
+        /// in seconds. The server waits this long before rolling, so the player can offer the
+        /// cube before seeing the dice. 0 disables the window (dice appear immediately).
+        /// </summary>
+        [Range(0, 60)]
+        public int PreRollCubeWindowSeconds { get; set; } = 2;
+
+        /// <summary>
+        /// When true (tournament rules) each side rolls one die at the start of a match and the
+        /// higher die starts. Turn it off to always start with white, which keeps deterministic
+        /// test harnesses and legacy behaviour working.
+        /// </summary>
+        public bool OpeningRollEnabled { get; set; } = true;
 
         /// <summary>Rating change is skipped for matches that involve a bot.</summary>
         public bool RateBotMatches { get; set; }

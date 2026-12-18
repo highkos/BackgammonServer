@@ -222,14 +222,28 @@ namespace Backgammon.Rules.TavlaAI
 
         private static void ApplyMatchContext(BackgammonState state, MatchStateDto? match)
         {
-            if (match == null || match.TargetPoints <= 0 || match.Score == null || match.Score.Length < 2)
+            if (match == null || match.Score == null || match.Score.Length < 2)
             {
                 return;
             }
 
-            state.matchLength = match.TargetPoints;
-            state.whiteScore = match.Score[0];
-            state.blackScore = match.Score[1];
+            // The vectorizer rejects a finished position ("away <= 0"). In best-of mode the
+            // point score can also exceed the point target, so the engine context is clamped
+            // to a position it can still evaluate.
+            var target = match.TargetPoints;
+            var whiteScore = match.Score[0];
+            var blackScore = match.Score[1];
+
+            if (target <= 0)
+            {
+                return;
+            }
+
+            var length = Math.Max(target, Math.Max(whiteScore, blackScore) + 1);
+
+            state.matchLength = length;
+            state.whiteScore = whiteScore;
+            state.blackScore = blackScore;
         }
 
         private static BearoffDatabase? TryOpenBearoff(string? path)

@@ -239,6 +239,7 @@ static void ConfigureServices(WebApplicationBuilder builder)
     services.AddSingleton<IDiceRoller, CryptoDiceRoller>();
     services.AddSingleton<IGameRules>(sp => CreateGameRules(sp));
     services.AddSingleton<IBotBrain>(sp => CreateBotBrain(sp));
+    services.AddSingleton<ICubeAdvisor>(sp => CreateCubeAdvisor(sp));
 
     services.AddSingleton<DeviceIdHasher>();
     services.AddSingleton<DisplayNameValidator>();
@@ -390,6 +391,7 @@ static void ValidateRules(WebApplication app)
     // first match, and so the active rule set and bot are always in the log.
     _ = app.Services.GetRequiredService<IGameRules>();
     _ = app.Services.GetRequiredService<IBotBrain>();
+    _ = app.Services.GetRequiredService<ICubeAdvisor>();
 }
 
 static IGameRules CreateGameRules(IServiceProvider services)
@@ -464,9 +466,49 @@ static IBotBrain CreateBotBrain(IServiceProvider services)
         $"Unknown Rules:Provider '{options.Provider}'. Use 'TavlaAI' or 'Placeholder'.");
 }
 
-static string? ResolveContentPath(IServiceProvider services, string? path)
+static ICubeAdvisor CreateCubeAdvisor(IServiceProvider services)
 {
-    if (string.IsNullOrWhiteSpace(path))
+    var options = services.GetRequiredService<IOptions<RulesOptions>>().Value;
+    var logger = services.GetRequiredService<ILoggerFactory>().CreateLogger("CubeAdvisor");
+
+    if (string.Equals(options.Provider, TavlaAiRulesProvider.ProviderName, StringComparison.OrdinalIgnoreCase))
+    {
+        if (!TavlaAiRulesProvider.IsAvailable)
+        {
+            throw new InvalidOperationException(
+                "Rules:Provider is 'TavlaAI' but " + TavlaAiRulesProvider.UnavailableMessage);
+        }
+
+        var advisor = TavlaAiRulesProvider.CreateCubeAdvisor(
+            ResolveContentPath(services, options.CubeModelPath),
+            out var fallbackReason);
+
+        if (fallbackReason != null)
+        {
+            logger.LogWarning(
+                "Cube adviser '{Name}' active but the neural network is NOT in use: {Reason} " +
+                "Cube decisions will use the pip heuristic.",
+                advisor.Name, fallbackReason);
+        }
+        else
+        {
+            logger.LogInformation("Cube adviser '{Name}' active (provider TavlaAI, ONNX cube net).", advisor.Name);
+        }
+
+        return advisor;
+    }
+
+    if (string.Equals(options.Provider, "Placeholder", StringComparison.OrdinalIgnoreCase))
+    {
+        return new HeuristicCubeAdvisor();
+    }
+
+    throw new InvalidOperationException(
+        $"Unknown Rules:Provider '{options.Provider}'. Use 'TavlaAI' or 'Placeholder'.");
+}
+
+static string? ResolveContentPath(IServiceProvider services, string? path)
+{    if (string.IsNullOrWhiteSpace(path))
     {
         return null;
     }

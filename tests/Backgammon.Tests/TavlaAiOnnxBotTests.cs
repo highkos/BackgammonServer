@@ -129,6 +129,29 @@ namespace Backgammon.Tests
         }
 
         [Fact]
+        public async Task OnnxBrain_SurvivesAScorePastThePointTarget()
+        {
+            // Best-of mode can push the point score past the point target (e.g. 3 games won in
+            // a 2-point match). The vectorizer rejects "away <= 0", so the adapter must clamp
+            // the context instead of letting the bot fail and play an empty turn.
+            using var bot = new TavlaAiSearchBotBrain(ModelPath, BearoffPath);
+            var board = Rules.CreateInitialBoard();
+            byte[] dice = { 5, 2 };
+            var match = new MatchStateDto
+            {
+                MatchId = "test",
+                Score = new[] { 4, 4 },
+                TargetPoints = 2,
+            };
+
+            var moves = await bot.ChooseTurnAsync(board, CheckerColor.White, dice, Rules, match, CancellationToken.None);
+
+            Assert.NotEmpty(moves);
+            var applied = Rules.ApplyTurn(board, CheckerColor.White, dice, moves);
+            Assert.True(applied.IsValid, "Bot produced an illegal turn: " + applied.ErrorDetail);
+        }
+
+        [Fact]
         public async Task OnnxBrain_ReturnsEmptyTurnWhenNoDiceRemain()
         {
             using var bot = new TavlaAiSearchBotBrain(ModelPath, BearoffPath);

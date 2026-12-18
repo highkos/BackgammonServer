@@ -759,7 +759,8 @@ BackgammonSearch.Search(state, SearchSettings.Default /* DepthPly = 1 */, ...)
 
 | Parite noktası | Sunucu | Çevrimdışı |
 | --- | --- | --- |
-| Model dosyası | `models/model.onnx` (630 287 B, SHA256 `A324D7AB…591A51`) | `StreamingAssets/models/model.onnx` (aynı dosya) |
+| Model dosyası | `models/model.onnx` (en iyi oyun ağı, `corpus_sl_v2/mp100_2ply/seed1`, contact ER 0.0068) | `StreamingAssets/models/model.onnx` |
+| Küp modeli | `models/cube.onnx` (küp ER 0.0026) | `StreamingAssets/models/cube.onnx` |
 | Bearoff DB | `models/bearoff1_v1.bin` | `StreamingAssets/bearoff/bearoff1_v1.bin` (aynı dosya) |
 | Arama | `SearchSettings.Default`, `DepthPly = 1` | `SearchSettings.Default`, `DepthPly = 1` |
 | Değerlendirici zinciri | `MatchAware` → `BearoffAware` → `ONNX` | aynı |
@@ -872,3 +873,24 @@ kopyalama desteklenmez.
 - MagicOnion heartbeat: <https://cysharp.github.io/MagicOnion/streaminghub/heartbeat>
 - MagicOnion application-managed group: <https://cysharp.github.io/MagicOnion/streaminghub/group-application-managed>
 - YetAnotherHttpHandler: <https://github.com/Cysharp/YetAnotherHttpHandler>
+
+---
+
+## Çalışma kuralı — 4 GB canlı host (her görevde geçerli)
+
+Canlı sunucu **192.227.177.143** yalnızca **4 GB RAM**'e sahiptir ve oyun
+sunucusu, SQL Server, IIS ve Windows ile paylaşılır. Tüm çalışmalarda:
+
+- Sunucuya **büyük dosya tek parça gönderilmez**; dağıtım
+  `scripts\deploy\Deploy-Live.ps1` ile yapılır (delta + 2 MB parçalı aktarım).
+- **Uzun süre açık WinRM oturumu bırakılmaz.** Her `New-PSSession` kapatılır;
+  uzun süren işler `Win32_Process` + `.bat` ile başlatılır.
+- Sunucuda **bellek yoğun iş çalıştırılmaz** (self-play, toplu ONNX çıkarımı,
+  büyük migration, toplu test). Bunlar yerelde yapılır; sunucuya yalnızca
+  sonuç dosyası gönderilir.
+- Dağıtım/doğrulama çıktısındaki `freeRAM` izlenir; 500 MB altındaysa
+  `wsmprovhost` süreçleri kapatılır.
+- Toplu işlem gerekiyorsa önce `Get-CimInstance Win32_OperatingSystem` ile boş
+  bellek kontrol edilir.
+
+Ayrıntı: `docs/RUNBOOK.md` §13.7.1, `docs/DECISIONS.md` ADR-048.

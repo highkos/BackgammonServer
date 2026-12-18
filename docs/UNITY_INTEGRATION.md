@@ -492,9 +492,104 @@ oyuncu taşı oynatır → BoardInputController.MoveCompleted
 `YetAnotherHttpHandler` örneğini enjekte etmesini sağlar; `Backgammon.Client`
 Unity'ye özel hiçbir tip görmez. `ConfigureHttpHandler` fabrikadan **sonra** çalışır.
 
-**Çevrimiçi modda kapatılanlar:** yerel zar atma, yerel yapay zeka döngüsü, kup
-teklifi, "Geri al" ve "Yeni oyun" düğmeleri. Tahta girişi yalnızca sıra
+**Çevrimiçi modda kapatılanlar:** yerel zar atma, yerel yapay zeka döngüsü,
+"Geri al" ve "Yeni oyun" düğmeleri. Tahta girişi yalnızca sıra
 oyuncudayken ve zar sunucudan geldiğinde açılır.
+
+### 5.4.0 Küp (doubling cube) — **uygulandı**
+
+Küp artık çevrimiçi maçta da oynanır; kurallar tek bir yerde, `Backgammon.Rules`
+içindeki `DoublingCube` sınıfında tanımlıdır ve istemci ile sunucu **aynı** kodu
+kullanır.
+
+| Kural | Davranış |
+| --- | --- |
+| Başlangıç | Her oyun küp 1'de ve ortada başlar; oyun bitince sıfırlanır |
+| Teklif hakkı | Yalnızca sırası olan taraf, taş oynamadan **önce** teklif edebilir |
+| Sahiplik | Küp bir taraftaysa yalnızca sahibi yeniden teklif edebilir |
+| Kabul | Küp ikiye katlanır ve **kabul edenin** olur; teklif eden aynı zarlarla oynamaya devam eder |
+| Ret | Teklif eden oyunu **mevcut değer** üzerinden kazanır (mars çarpanı yok) |
+| Ölü küp | Küp değeri iki tarafın da ihtiyaç duyduğu puana ulaştıysa teklif yasak |
+| Crawford | Hedefe 1 kalan tarafın ilk oyununda küp kullanılamaz (`IsCrawfordGame`) |
+| Zaman aşımı | Cevap gelmezse küp otomatik **kabul** edilir (`Match:CubeOfferSeconds`, varsayılan 20 sn) |
+| Bot | Bot, sırası gelince **eğitilmiş küp ağını** (`TavlaAiCubeAdvisor`) kullanır; model yoksa pip sezgiseline düşer. Teklif edilirse kabul/ret kararı da aynı ağdan gelir |
+
+**Ağ.** Küp kararları sunucudaki `models/cube.onnx` ağından gelir (`Rules:CubeModelPath`).
+Ölçülen küp ER'si **0.0026**; kapalı-form `EquityCubeAdvisor` 0.0642, pip sezgiseli daha
+kötüdür. Ağ yüklenemezse sunucu `HeuristicCubeAdvisor`'a düşer ve açılışta uyarı loglar.
+Hamle ağı da en iyi oyun ağıyla güncellendi: `models/model.onnx` artık
+`corpus_sl_v2/mp100_2ply/seed1` (contact ER **0.0068**, race ER **0.0117**).
+
+**Sözleşme.** `MatchStateDto` şu küp alanlarını taşır: `CubeValue`, `CubeOwner`,
+`CubeOffer` (`CubeOfferDto`), `IsCrawfordGame`, `CrawfordPlayed`. Yeni hub metotları:
+
+```csharp
+Task<MatchStateDto> OfferDoubleAsync(CubeOfferRequest request);
+Task<MatchStateDto> RespondToDoubleAsync(CubeResponseRequest request);
+```
+
+`BackgammonClient` bunları `OfferDoubleAsync()` ve `RespondToDoubleAsync(bool accept)`
+olarak sarmalar. Yeni olaylar: `MatchEventKind.CubeOffered`, `CubeAccepted`,
+`CubeDeclined`. Yeni hata kodları: `CubeNotAllowed` (4010),
+`NoPendingCubeOffer` (4011). Ret nedeniyle biten maçta `MatchEndReason.CubeDeclined`
+raporlanır.
+
+**Teklif penceresi.** Küp **zar atılmadan önce** teklif edilir; kapanma koşulu
+`MatchStateDto.HasRolled == true`. Otomatik zar modunda sunucu bir **pre-roll penceresi**
+açar (`Match:PreRollCubeWindowSeconds`, varsayılan 2 sn): `HasRolled=false`, `Dice=null`,
+`AwaitingCube` olayı gelir. İstemci teklif düğmesini yalnızca bu pencerede gösterir
+(`!state.HasRolled`); pencere kapanınca sunucu zarı atar ve teklif reddedilir.
+
+**Pes etme.** `ResignAsync(ResignRequest)` yalnızca **geçerli oyunu** bitirir: rakip oyunu
+mevcut bahis üzerinden kazanır; çok oyunlu maçta tahta sıfırlanıp oyun sürer, maç ancak
+pes etme maçı belirliyorsa biter.
+
+**Oyun içi zar modu.** `SetAutoRollAsync(SetAutoRollRequest)` maç sürerken zar modunu
+değiştirir. Zar atılmadan `AutoRoll = false` yapılırsa mevcut tur hemen manuel zar bekler;
+zar atıldıktan sonraki değişiklik sonraki turdan itibaren geçerlidir. Manuel zar beklenirken
+`AutoRoll = true` yapılırsa, bekleyen küp teklifi yoksa sunucu **hemen** zar atar. Küp cevabı
+beklenirken zar atılmaz; cevap, teklif sırasındaki zar moduna göre işlenir. Panelde
+"Zar: otomatik / manuel" düğmesi bu çağrıyı yapar (eşleşme öncesi seçim de aynı bayrağı taşır).
+
+**Önemli — dağıtım.** Hub metodları tel üzerinde sıra numarasıyla eşlenir. Sunucu
+güncellenmeden yeni istemci çağrı yaparsa `StreamingHub method '<id>' is not found`
+(`Unimplemented`) döner. Küp/pes/zar modu metotlarını kullanmak için canlı sunucuya
+`scripts/deploy/Deploy-Live.ps1` çalıştırılmalıdır.
+
+**İstemci tarafı.** `CubeView` görünümü `CubeViewModel`'e ek olarak artık
+`snapshot.State.CubeOffer` durumunu da okumalıdır:
+* `CubeOffer != null` ve `OfferedBy` rakip → "Kabul / Ret" düğmeleri,
+* `CubeOffer != null` ve `OfferedBy` biz → "Teklif bekleniyor" göstergesi,
+* aksi hâlde `DoublingCube.CanOffer(state, myColor)` **ve** `state.HasRolled == false`
+  sonucu teklif düğmesini açar (pencere: `AwaitingCube` olayı → `Dice = null`).
+
+### 5.4.0b Maç seçenekleri: oyun sayısı, manuel zar, otomatik zorunlu hamle — **uygulandı**
+
+Eşleşmeye girmeden önce oyuncu üç seçim yapar. Hepsi `MatchPreferencesDto` ile
+`EnqueueAsync(preferences)` çağrısına eklenir; sunucu değerleri aralığa kıskaçlar.
+
+| Seçenek | Alan | Davranış |
+| --- | --- | --- |
+| Maç uzunluğu | `Mode` = `Points` / `GameCount` | `Points`: hedef puana kadar (klasik). `GameCount`: seçilen oyun sayısının çoğunluğu (best-of, tek sayı) |
+| Oyun sayısı | `TargetPoints` veya `GameCount` | Sunucu `Match:MaxTargetPoints` / `Match:MaxGameCount` ile sınırlar |
+| Otomatik zar at | `AutoRoll` | `true`: sunucu sıra başında atar. `false`: oyuncu **Zar At** düğmesine basmalı; sunucu `RollDiceAsync` bekler |
+| Otomatik taş toplama | `AutoPlayForcedMoves` | `true`: **(a)** turdaki tüm yasal hamleler toplama ise (aynı taşı farklı zarlarla toplamak dahil) sunucu hepsini toplar; **(b)** tek farklı hamle varsa oynar. Tahta üzerinde yürüyen taş / farklı hedef varsa tur oyuncuda kalır. `false`: oyuncu oynar |
+
+**Akış (`AutoRoll = false`):**
+
+```
+Sunucu: OnMatchEvent(AwaitingRoll, state.AwaitingRoll = true, Dice = null)
+İstemci: "Zar At" düğmesi → BackgammonClient.RollDiceAsync()
+Sunucu: zar atılır → OnMatchEvent(TurnStarted) → normal hamle akışı
+```
+
+`AwaitingRoll = true` iken `SubmitTurnAsync` `RollNotRequired` ile reddedilir. Eşleştirme
+yalnızca **aynı maç uzunluğunu** seçenler arasında olur; otomasyon bayrakları kişiye özeldir.
+
+**Sıra akışı.** `MatchStateDto.MatchMode`, `GameCount`, `GamesToWin`, `GamesWon`,
+`AutoRoll`, `AutoPlayForcedMoves`, `AwaitingRoll` snapshot'ta istemciye gelir; `CubeView`
+ve zar paneli bu alanlara bakmalıdır.
+
 
 **Doğrulama.** `Assets/Backgammon.Online/Tests/EditMode/OnlineBoardAdapterTests.cs`
 — 13 test: ayna numaralandırma, bar/toplama sayaçları, zar yükleme, tur rengi,

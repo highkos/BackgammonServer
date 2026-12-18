@@ -27,6 +27,8 @@ namespace Backgammon.TestClient.Scenarios
                 ["Match__TotalTimeSeconds"] = "600",
                 ["Match__DisconnectGraceSeconds"] = "60",
                 ["Match__BotDelayMs"] = "100",
+                ["Match__PreRollCubeWindowSeconds"] = "0",
+                ["Match__OpeningRollEnabled"] = "false",
                 ["Match__RestartPolicy"] = "Resume",
                 ["Matchmaking__BotFallbackSeconds"] = "600",
                 // Pinned so the same device id resolves to the same player id after the restart.

@@ -36,6 +36,8 @@ namespace Backgammon.TestClient.Scenarios
                 ["Match__TotalTimeSeconds"] = "900",
                 ["Match__DisconnectGraceSeconds"] = "60",
                 ["Match__BotDelayMs"] = "50",
+                ["Match__PreRollCubeWindowSeconds"] = "0",
+                ["Match__OpeningRollEnabled"] = "false",
                 ["Matchmaking__BotFallbackSeconds"] = "600",
                 ["Limits__CallsPerSecond"] = "200",
                 ["Limits__Burst"] = "400",

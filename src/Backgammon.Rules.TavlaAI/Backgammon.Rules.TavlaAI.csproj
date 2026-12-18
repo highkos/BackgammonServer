@@ -50,6 +50,7 @@
 	<Compile Remove="TavlaAiBoardMapper.cs" />
 	<Compile Remove="TavlaAiGameRules.cs" />
 	<Compile Remove="TavlaAiBotBrain.cs" />
+	<Compile Remove="TavlaAiCubeAdvisor.cs" />
 	<Compile Remove="ITavlaAiPositionScorer.cs" />
 	<Compile Remove="HeuristicPositionScorer.cs" />
   </ItemGroup>
@@ -58,6 +59,7 @@
   <ItemGroup Condition="'$(TavlaAIEngineAvailable)' != 'true' OR '$(TavlaAIInferenceAvailable)' != 'true'">
 	<Compile Remove="TavlaAiSearchBotBrain.cs" />
 	<Compile Remove="PolicyValueAdapter.cs" />
+	<Compile Remove="TavlaAiCubeAdvisor.cs" />
   </ItemGroup>
 
 </Project>

@@ -33,6 +33,7 @@ namespace Backgammon.Server.Matches
 
         private readonly IGameRules _rules;
         private readonly IBotBrain _bot;
+        private readonly ICubeAdvisor _cubeAdvisor;
         private readonly IMatchNotifier _notifier;
         private readonly MatchRepository _repository;
         private readonly IClock _clock;
@@ -44,6 +45,7 @@ namespace Backgammon.Server.Matches
         public MatchSessionRegistry(
             IGameRules rules,
             IBotBrain bot,
+            ICubeAdvisor cubeAdvisor,
             IMatchNotifier notifier,
             MatchRepository repository,
             IClock clock,
@@ -54,6 +56,7 @@ namespace Backgammon.Server.Matches
         {
             _rules = rules ?? throw new ArgumentNullException(nameof(rules));
             _bot = bot ?? throw new ArgumentNullException(nameof(bot));
+            _cubeAdvisor = cubeAdvisor ?? new HeuristicCubeAdvisor();
             _notifier = notifier ?? throw new ArgumentNullException(nameof(notifier));
             _repository = repository ?? throw new ArgumentNullException(nameof(repository));
             _clock = clock ?? throw new ArgumentNullException(nameof(clock));
@@ -74,8 +77,21 @@ namespace Backgammon.Server.Matches
             return phase != MatchPhase.Finished && phase != MatchPhase.Aborted;
         }
 
-        /// <summary>Creates a fresh match, starts it and rolls the opening dice.</summary>
-        public async Task<MatchSession> CreateMatchAsync(PlayerDto white, PlayerDto black, CancellationToken cancellationToken)
+        /// <summary>Creates a fresh match with the server defaults.</summary>
+        public Task<MatchSession> CreateMatchAsync(PlayerDto white, PlayerDto black, CancellationToken cancellationToken)
+        {
+            return CreateMatchAsync(white, black, null, cancellationToken);
+        }
+
+        /// <summary>
+        /// Creates a fresh match, applies the agreed preferences and rolls the opening dice.
+        /// Every requested value is clamped to the server range.
+        /// </summary>
+        public async Task<MatchSession> CreateMatchAsync(
+            PlayerDto white,
+            PlayerDto black,
+            MatchPreferencesDto? preferences,
+            CancellationToken cancellationToken)
         {
             if (white is null)
             {
@@ -92,6 +108,7 @@ namespace Backgammon.Server.Matches
                 throw new GameException(ErrorCode.InvalidRequest, "A player cannot play against themselves.");
             }
 
+            var config = ResolveConfig(preferences);
             var matchId = "m_" + Guid.NewGuid().ToString("N");
             var state = new MatchStateDto
             {
@@ -102,7 +119,17 @@ namespace Backgammon.Server.Matches
                 Turn = CheckerColor.White,
                 Dice = null,
                 Score = new[] { 0, 0 },
-                TargetPoints = _options.TargetPoints,
+                TargetPoints = config.TargetPoints,
+                MatchMode = config.Mode,
+                GameCount = config.GameCount,
+                GamesToWin = config.GamesToWin,
+                GamesWon = new[] { 0, 0 },
+                AutoRoll = config.AutoRoll,
+                AutoPlayForcedMoves = config.AutoPlayForcedMoves,
+                CubeValue = 1,
+                CubeOwner = CheckerColor.None,
+                CubeOffer = null,
+                IsCrawfordGame = false,
                 Winner = CheckerColor.None,
                 EndReason = MatchEndReason.None,
                 TurnDeadlineUnixMs = 0,
@@ -119,13 +146,79 @@ namespace Backgammon.Server.Matches
             await session.BeginAsync().ConfigureAwait(false);
 
             _log.LogInformation(
-                "Match {MatchId} created: white={WhiteId} black={BlackId} bot={IsBotMatch}",
+                "Match {MatchId} created: white={WhiteId} black={BlackId} bot={IsBotMatch} mode={Mode} points={Points} games={Games} autoRoll={AutoRoll} autoForced={AutoForced}",
                 matchId,
                 white.PlayerId,
                 black.PlayerId,
-                white.IsBot || black.IsBot);
+                white.IsBot || black.IsBot,
+                config.Mode,
+                config.TargetPoints,
+                config.GameCount,
+                config.AutoRoll,
+                config.AutoPlayForcedMoves);
 
             return session;
+        }
+
+        /// <summary>
+        /// Normalises the client's preferences into a server range. A missing request falls
+        /// back to the configured defaults; out-of-range values are clamped, never rejected,
+        /// so an older or hostile client cannot break pairing.
+        /// </summary>
+        private ResolvedConfig ResolveConfig(MatchPreferencesDto? preferences)
+        {
+            var mode = preferences?.Mode ?? MatchLengthMode.Points;
+            var autoRoll = preferences?.AutoRoll ?? true;
+            var autoForced = preferences?.AutoPlayForcedMoves ?? false;
+
+            var targetPoints = Clamp(preferences?.TargetPoints ?? _options.TargetPoints, 1, _options.MaxTargetPoints);
+            var gameCount = Clamp(preferences?.GameCount ?? 3, 1, _options.MaxGameCount);
+
+            // Best-of must have an odd total so a side can actually win; keep the configured
+            // target-points value untouched in points mode.
+            if (mode == MatchLengthMode.GameCount)
+            {
+                if (gameCount % 2 == 0)
+                {
+                    gameCount = gameCount < _options.MaxGameCount ? gameCount + 1 : gameCount - 1;
+                }
+
+                targetPoints = gameCount / 2 + 1;
+            }
+            else
+            {
+                gameCount = 0;
+            }
+
+            return new ResolvedConfig
+            {
+                Mode = mode,
+                TargetPoints = targetPoints,
+                GameCount = gameCount,
+                GamesToWin = mode == MatchLengthMode.GameCount ? gameCount / 2 + 1 : 0,
+                AutoRoll = autoRoll,
+                AutoPlayForcedMoves = autoForced,
+            };
+        }
+
+        private static int Clamp(int value, int min, int max)
+        {
+            return value < min ? min : value > max ? max : value;
+        }
+
+        private sealed class ResolvedConfig
+        {
+            public MatchLengthMode Mode { get; set; }
+
+            public int TargetPoints { get; set; }
+
+            public int GameCount { get; set; }
+
+            public int GamesToWin { get; set; }
+
+            public bool AutoRoll { get; set; }
+
+            public bool AutoPlayForcedMoves { get; set; }
         }
 
         /// <summary>Rebuilds live sessions for matches that were still running at shutdown.</summary>
@@ -162,6 +255,14 @@ namespace Backgammon.Server.Matches
                     await _repository.SaveMatchAsync(entity, cancellationToken).ConfigureAwait(false);
                     continue;
                 }
+
+                // State written before the cube existed has no value; normalize it.
+                if (state.CubeValue <= 0)
+                {
+                    state.CubeValue = 1;
+                }
+
+                state.CubeOffer = null;
 
                 var white = new PlayerDto
                 {
@@ -288,6 +389,7 @@ namespace Backgammon.Server.Matches
                 black,
                 _rules,
                 _bot,
+                _cubeAdvisor,
                 _notifier,
                 _repository,
                 _clock,

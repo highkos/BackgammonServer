@@ -161,15 +161,25 @@ namespace Backgammon.Client
             }
         }
 
-        /// <summary>Joins the matchmaking queue.</summary>
-        public async Task<MatchmakingTicketDto> EnqueueAsync(CancellationToken cancellationToken = default)
+        /// <summary>Joins the matchmaking queue with the chosen match settings.</summary>
+        public async Task<MatchmakingTicketDto> EnqueueAsync(MatchPreferencesDto? preferences, CancellationToken cancellationToken = default)
         {
             var ticket = await CallHubAsync(
-                hub => hub.EnqueueAsync(new EnqueueRequest { ProtocolVersion = ProtocolVersion.Current }),
+                hub => hub.EnqueueAsync(new EnqueueRequest
+                {
+                    ProtocolVersion = ProtocolVersion.Current,
+                    Preferences = preferences,
+                }),
                 cancellationToken).ConfigureAwait(false);
 
             RememberTicket(ticket);
             return ticket;
+        }
+
+        /// <summary>Joins the matchmaking queue with server-default match settings.</summary>
+        public Task<MatchmakingTicketDto> EnqueueAsync(CancellationToken cancellationToken = default)
+        {
+            return EnqueueAsync(null, cancellationToken);
         }
 
         /// <summary>Leaves the matchmaking queue.</summary>
@@ -241,6 +251,111 @@ namespace Backgammon.Client
 
             ApplyState(result.State);
             return result;
+        }
+
+        /// <summary>
+        /// Rolls the dice when the match was created with <c>AutoRoll = false</c>. The client
+        /// should call this from the "Roll" button; the server rejects it otherwise.
+        /// </summary>
+        public async Task<MatchStateDto> RollDiceAsync(CancellationToken cancellationToken = default)
+        {
+            var snapshot = RequireSnapshot();
+
+            var request = new RollDiceRequest
+            {
+                MatchId = snapshot.State.MatchId,
+                ExpectedStateVersion = snapshot.State.StateVersion,
+            };
+
+            var state = await CallHubAsync(hub => hub.RollDiceAsync(request), cancellationToken)
+                .ConfigureAwait(false);
+
+            ApplyState(state);
+            return state;
+        }
+
+        /// <summary>
+        /// Resigns the current match; the opponent wins immediately. The outcome is recorded as
+        /// <see cref="MatchEndReason.Resignation"/>.
+        /// </summary>
+        public async Task<MatchStateDto> ResignAsync(CancellationToken cancellationToken = default)
+        {
+            var snapshot = RequireSnapshot();
+
+            var request = new ResignRequest
+            {
+                MatchId = snapshot.State.MatchId,
+                ExpectedStateVersion = snapshot.State.StateVersion,
+            };
+
+            var state = await CallHubAsync(hub => hub.ResignAsync(request), cancellationToken)
+                .ConfigureAwait(false);
+
+            ApplyState(state);
+            return state;
+        }
+
+        /// <summary>
+        /// Switches the roll mode mid-match. Turning auto-roll off before the current dice are
+        /// rolled waits for a manual roll; otherwise it takes effect next turn. Turning it on
+        /// while a manual roll is pending rolls immediately, unless a cube answer is pending.
+        /// </summary>
+        public async Task<MatchStateDto> SetAutoRollAsync(bool autoRoll, CancellationToken cancellationToken = default)
+        {
+            var snapshot = RequireSnapshot();
+
+            var request = new SetAutoRollRequest
+            {
+                MatchId = snapshot.State.MatchId,
+                ExpectedStateVersion = snapshot.State.StateVersion,
+                AutoRoll = autoRoll,
+            };
+
+            var state = await CallHubAsync(hub => hub.SetAutoRollAsync(request), cancellationToken)
+                .ConfigureAwait(false);
+
+            ApplyState(state);
+            return state;
+        }
+
+        /// <summary>
+        /// Offers the doubling cube to the opponent. Only the side on turn, before playing a
+        /// checker, may offer.
+        /// </summary>
+        public async Task<MatchStateDto> OfferDoubleAsync(CancellationToken cancellationToken = default)
+        {
+            var snapshot = RequireSnapshot();
+
+            var request = new CubeOfferRequest
+            {
+                MatchId = snapshot.State.MatchId,
+                ExpectedStateVersion = snapshot.State.StateVersion,
+            };
+
+            var state = await CallHubAsync(hub => hub.OfferDoubleAsync(request), cancellationToken)
+                .ConfigureAwait(false);
+
+            ApplyState(state);
+            return state;
+        }
+
+        /// <summary>Accepts (<paramref name="accept"/> = true) or declines the pending cube offer.</summary>
+        public async Task<MatchStateDto> RespondToDoubleAsync(bool accept, CancellationToken cancellationToken = default)
+        {
+            var snapshot = RequireSnapshot();
+
+            var request = new CubeResponseRequest
+            {
+                MatchId = snapshot.State.MatchId,
+                ExpectedStateVersion = snapshot.State.StateVersion,
+                Accept = accept,
+            };
+
+            var state = await CallHubAsync(hub => hub.RespondToDoubleAsync(request), cancellationToken)
+                .ConfigureAwait(false);
+
+            ApplyState(state);
+            return state;
         }
 
         /// <summary>Sends a predefined quick-chat message to the opponent.</summary>

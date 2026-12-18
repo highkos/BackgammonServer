@@ -158,7 +158,7 @@ namespace Backgammon.Server.Hubs
             }
 
             var player = await LoadPlayerAsync(playerId).ConfigureAwait(false);
-            return _matchmaking.Enqueue(player);
+            return _matchmaking.Enqueue(player, request.Preferences);
         }
 
         public Task<MatchmakingTicketDto> CancelMatchmakingAsync(CancelMatchmakingRequest request)
@@ -234,6 +234,81 @@ namespace Backgammon.Server.Hubs
 
             var session = _matches.GetRequired(submission.MatchId);
             return await session.SubmitTurnAsync(playerId, submission, CancellationToken.None).ConfigureAwait(false);
+        }
+
+        public async Task<MatchStateDto> OfferDoubleAsync(CubeOfferRequest request)
+        {
+            var playerId = RequirePlayerId();
+            Guard();
+
+            if (request is null || string.IsNullOrEmpty(request.MatchId))
+            {
+                throw new GameException(ErrorCode.InvalidRequest, "matchId is required.");
+            }
+
+            var session = _matches.GetRequired(request.MatchId);
+            return await session.OfferDoubleAsync(playerId, request.ExpectedStateVersion, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+
+        public async Task<MatchStateDto> RespondToDoubleAsync(CubeResponseRequest request)
+        {
+            var playerId = RequirePlayerId();
+            Guard();
+
+            if (request is null || string.IsNullOrEmpty(request.MatchId))
+            {
+                throw new GameException(ErrorCode.InvalidRequest, "matchId is required.");
+            }
+
+            var session = _matches.GetRequired(request.MatchId);
+            return await session.RespondToDoubleAsync(playerId, request.ExpectedStateVersion, request.Accept, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+
+        public async Task<MatchStateDto> RollDiceAsync(RollDiceRequest request)
+        {
+            var playerId = RequirePlayerId();
+            Guard();
+
+            if (request is null || string.IsNullOrEmpty(request.MatchId))
+            {
+                throw new GameException(ErrorCode.InvalidRequest, "matchId is required.");
+            }
+
+            var session = _matches.GetRequired(request.MatchId);
+            return await session.RollDiceAsync(playerId, request.ExpectedStateVersion, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+
+        public async Task<MatchStateDto> ResignAsync(ResignRequest request)
+        {
+            var playerId = RequirePlayerId();
+            Guard();
+
+            if (request is null || string.IsNullOrEmpty(request.MatchId))
+            {
+                throw new GameException(ErrorCode.InvalidRequest, "matchId is required.");
+            }
+
+            var session = _matches.GetRequired(request.MatchId);
+            return await session.ResignAsync(playerId, request.ExpectedStateVersion, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+
+        public async Task<MatchStateDto> SetAutoRollAsync(SetAutoRollRequest request)
+        {
+            var playerId = RequirePlayerId();
+            Guard();
+
+            if (request is null || string.IsNullOrEmpty(request.MatchId))
+            {
+                throw new GameException(ErrorCode.InvalidRequest, "matchId is required.");
+            }
+
+            var session = _matches.GetRequired(request.MatchId);
+            return await session.SetAutoRollAsync(playerId, request.ExpectedStateVersion, request.AutoRoll, CancellationToken.None)
+                .ConfigureAwait(false);
         }
 
         public async Task SendQuickChatAsync(QuickChatMessageDto message)

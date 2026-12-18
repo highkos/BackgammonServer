@@ -28,6 +28,7 @@ namespace Backgammon.Server.Matchmaking
     public sealed class MatchmakingService : BackgroundService
     {
         private readonly MatchmakingOptions _options;
+        private readonly MatchOptions _matchOptions;
         private readonly MatchSessionRegistry _matches;
         private readonly IMatchNotifier _notifier;
         private readonly IServiceScopeFactory _scopeFactory;
@@ -40,6 +41,7 @@ namespace Backgammon.Server.Matchmaking
 
         public MatchmakingService(
             IOptions<MatchmakingOptions> options,
+            IOptions<MatchOptions> matchOptions,
             MatchSessionRegistry matches,
             IMatchNotifier notifier,
             IServiceScopeFactory scopeFactory,
@@ -47,6 +49,7 @@ namespace Backgammon.Server.Matchmaking
             ILogger<MatchmakingService> log)
         {
             _options = (options ?? throw new ArgumentNullException(nameof(options))).Value;
+            _matchOptions = (matchOptions ?? throw new ArgumentNullException(nameof(matchOptions))).Value;
             _matches = matches ?? throw new ArgumentNullException(nameof(matches));
             _notifier = notifier ?? throw new ArgumentNullException(nameof(notifier));
             _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
@@ -55,6 +58,12 @@ namespace Backgammon.Server.Matchmaking
         }
 
         public MatchmakingTicketDto Enqueue(PlayerDto player)
+        {
+            return Enqueue(player, null);
+        }
+
+        /// <summary>Queues the player with the preferences they chose before pressing play.</summary>
+        public MatchmakingTicketDto Enqueue(PlayerDto player, MatchPreferencesDto? preferences)
         {
             if (player is null)
             {
@@ -77,6 +86,8 @@ namespace Backgammon.Server.Matchmaking
                 throw new GameException(ErrorCode.AlreadyInMatch, "You are already in a match.");
             }
 
+            var normalized = Normalize(preferences);
+
             lock (_gate)
             {
                 if (_byPlayer.TryGetValue(player.PlayerId, out var existing))
@@ -88,12 +99,20 @@ namespace Backgammon.Server.Matchmaking
                 {
                     TicketId = "t_" + Guid.NewGuid().ToString("N"),
                     Player = player,
+                    Preferences = normalized,
                     EnqueuedAt = _clock.UtcNow,
                 };
 
                 _byPlayer[player.PlayerId] = ticket;
                 _byTicket[ticket.TicketId] = ticket;
-                _log.LogInformation("Player {PlayerId} ({Rating}) queued as {TicketId}.", player.PlayerId, player.Rating, ticket.TicketId);
+                _log.LogInformation(
+                    "Player {PlayerId} ({Rating}) queued as {TicketId} (mode={Mode} points={Points} games={Games}).",
+                    player.PlayerId,
+                    player.Rating,
+                    ticket.TicketId,
+                    normalized.Mode,
+                    normalized.TargetPoints,
+                    normalized.GameCount);
                 return ToDto(ticket);
             }
         }
@@ -202,7 +221,7 @@ namespace Backgammon.Server.Matchmaking
                         }
 
                         var delta = Math.Abs(second.Player.Rating - first.Player.Rating);
-                        if (delta <= window && delta < bestDelta)
+                        if (delta <= window && delta < bestDelta && SameMatchRules(first.Preferences, second.Preferences))
                         {
                             best = second;
                             bestDelta = delta;
@@ -240,7 +259,7 @@ namespace Backgammon.Server.Matchmaking
         {
             try
             {
-                var session = await _matches.CreateMatchAsync(first.Player, second.Player, cancellationToken).ConfigureAwait(false);
+                var session = await _matches.CreateMatchAsync(first.Player, second.Player, first.Preferences, cancellationToken).ConfigureAwait(false);
 
                 lock (_gate)
                 {
@@ -269,7 +288,7 @@ namespace Backgammon.Server.Matchmaking
                     botPlayer = PlayerService.ToDto(botEntity);
                 }
 
-                var session = await _matches.CreateMatchAsync(ticket.Player, botPlayer, cancellationToken).ConfigureAwait(false);
+                var session = await _matches.CreateMatchAsync(ticket.Player, botPlayer, ticket.Preferences, cancellationToken).ConfigureAwait(false);
 
                 lock (_gate)
                 {
@@ -315,7 +334,50 @@ namespace Backgammon.Server.Matchmaking
                 Status = MatchmakingStatus.Searching,
                 WaitedMs = (long)waited.TotalMilliseconds,
                 RatingWindow = WindowFor(waited),
+                Preferences = Copy(ticket.Preferences),
             };
+        }
+
+        /// <summary>Copies and clamps the requested preferences so the ticket owns a stable value.</summary>
+        private MatchPreferencesDto Normalize(MatchPreferencesDto? preferences)
+        {
+            var source = preferences ?? new MatchPreferencesDto();
+            return new MatchPreferencesDto
+            {
+                Mode = source.Mode,
+                TargetPoints = source.TargetPoints < 1 ? 1 : source.TargetPoints > _matchOptions.MaxTargetPoints ? _matchOptions.MaxTargetPoints : source.TargetPoints,
+                GameCount = source.GameCount < 1 ? 1 : source.GameCount > _matchOptions.MaxGameCount ? _matchOptions.MaxGameCount : source.GameCount,
+                AutoRoll = source.AutoRoll,
+                AutoPlayForcedMoves = source.AutoPlayForcedMoves,
+            };
+        }
+
+        private static MatchPreferencesDto Copy(MatchPreferencesDto preferences)
+        {
+            return new MatchPreferencesDto
+            {
+                Mode = preferences.Mode,
+                TargetPoints = preferences.TargetPoints,
+                GameCount = preferences.GameCount,
+                AutoRoll = preferences.AutoRoll,
+                AutoPlayForcedMoves = preferences.AutoPlayForcedMoves,
+            };
+        }
+
+        /// <summary>
+        /// Two players may only be paired when they agreed on the match length. Automation
+        /// flags are each player's own preference, so they are not compared.
+        /// </summary>
+        private static bool SameMatchRules(MatchPreferencesDto first, MatchPreferencesDto second)
+        {
+            if (first.Mode != second.Mode)
+            {
+                return false;
+            }
+
+            return first.Mode == MatchLengthMode.GameCount
+                ? first.GameCount == second.GameCount
+                : first.TargetPoints == second.TargetPoints;
         }
 
         private sealed class Ticket
@@ -323,6 +385,8 @@ namespace Backgammon.Server.Matchmaking
             public string TicketId { get; set; } = string.Empty;
 
             public PlayerDto Player { get; set; } = new PlayerDto();
+
+            public MatchPreferencesDto Preferences { get; set; } = new MatchPreferencesDto();
 
             public DateTimeOffset EnqueuedAt { get; set; }
         }

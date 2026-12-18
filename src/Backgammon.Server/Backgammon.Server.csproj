@@ -20,6 +20,7 @@
 	<PackageReference Include="MagicOnion.Server" />
 	<PackageReference Include="MessagePack" />
 	<PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+	<PackageReference Include="Microsoft.Bcl.Cryptography" />
 	<PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" />
 	<PackageReference Include="Microsoft.EntityFrameworkCore.Design" />
 	<PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" />
@@ -39,6 +40,7 @@
   -->
   <ItemGroup>
 	<Content Include="models\model.onnx" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+	<Content Include="models\cube.onnx" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
 	<Content Include="models\bearoff1_v1.bin" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 

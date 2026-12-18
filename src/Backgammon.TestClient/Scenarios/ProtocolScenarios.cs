@@ -38,6 +38,8 @@ namespace Backgammon.TestClient.Scenarios
                 ["Match__TotalTimeSeconds"] = "300",
                 ["Match__DisconnectGraceSeconds"] = "60",
                 ["Match__BotDelayMs"] = "0",
+                ["Match__PreRollCubeWindowSeconds"] = "0",
+                ["Match__OpeningRollEnabled"] = "false",
                 ["Matchmaking__BotFallbackSeconds"] = "120",
             }).ConfigureAwait(false);
 
@@ -106,6 +108,8 @@ namespace Backgammon.TestClient.Scenarios
                 ["Match__TotalTimeSeconds"] = "300",
                 ["Match__DisconnectGraceSeconds"] = "60",
                 ["Match__BotDelayMs"] = "0",
+                ["Match__PreRollCubeWindowSeconds"] = "0",
+                ["Match__OpeningRollEnabled"] = "false",
                 ["Matchmaking__BotFallbackSeconds"] = "120",
             }).ConfigureAwait(false);
 
@@ -173,6 +177,8 @@ namespace Backgammon.TestClient.Scenarios
                 ["Match__TotalTimeSeconds"] = "300",
                 ["Match__DisconnectGraceSeconds"] = "60",
                 ["Match__BotDelayMs"] = "0",
+                ["Match__PreRollCubeWindowSeconds"] = "0",
+                ["Match__OpeningRollEnabled"] = "false",
                 ["Matchmaking__BotFallbackSeconds"] = "120",
             }).ConfigureAwait(false);
 

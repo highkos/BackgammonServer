@@ -1,4 +1,5 @@
 using System;
+using Backgammon.Rules;
 
 namespace Backgammon.Rules.TavlaAI
 {
@@ -76,6 +77,45 @@ namespace Backgammon.Rules.TavlaAI
 #else
             throw new NotSupportedException(UnavailableMessage);
 #endif
+        }
+
+        /// <summary>
+        /// Creates the doubling-cube adviser backed by the engine's trained cube network.
+        /// Falls back to the pip heuristic when the model is missing or cannot be loaded, so a
+        /// missing file degrades the cube decisions instead of breaking the match.
+        /// </summary>
+        /// <param name="modelPath">Path to the cube ONNX model. May be null or missing.</param>
+        /// <param name="fallbackReason">Set when the neural network is not in use.</param>
+        /// <exception cref="NotSupportedException">The inference layer was not available at build time.</exception>
+        public static ICubeAdvisor CreateCubeAdvisor(string? modelPath, out string? fallbackReason)
+        {
+            fallbackReason = null;
+
+#if TAVLAI_ONNX
+            if (string.IsNullOrWhiteSpace(modelPath))
+            {
+                fallbackReason = "No cube model path configured (Rules:CubeModelPath).";
+            }
+            else if (!System.IO.File.Exists(modelPath))
+            {
+                fallbackReason = "Cube model not found at '" + modelPath + "'.";
+            }
+            else
+            {
+                try
+                {
+                    return new TavlaAiCubeAdvisor(modelPath!);
+                }
+                catch (Exception ex)
+                {
+                    fallbackReason = "Cube model '" + modelPath + "' could not be loaded: " + ex.Message;
+                }
+            }
+#else
+            fallbackReason = "Backgammon.Inference was not available at build time.";
+#endif
+
+            return new HeuristicCubeAdvisor();
         }
 
         /// <summary>
