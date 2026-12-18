@@ -1831,7 +1831,83 @@ logundaki `Bot brain` satırını kontrol eder. Veritabanı dosyalarına dokunma
 > IP'den daha az bakım gerektirir ama saldırı yüzeyini büyütür. Tercih edilen
 > yöntem, dağıtım öncesi IP'yi güncellemektir.
 
-#### 13.7.1 RAM kısıtı — 4 GB host (zorunlu kural)
+#### 13.7.1 GitHub kimliği ve uzak URL
+
+Hedef depo **`https://github.com/highkos/BackgammonServer`**'dir. Uzak URL bunu
+gösterirken `Permission to highkos/BackgammonServer.git denied to <başka-hesap>`
+alınırsa sorun URL değil, Windows kimlik deposundaki GitHub hesabıdır.
+
+```powershell
+git remote -v
+git config --show-origin --get-all credential.helper
+git ls-remote --heads origin master
+git push origin HEAD
+```
+
+- `origin` `master` dalını gösterir; `git push origin HEAD` yeni bir upstream
+  yazmaya gerek kalmadan mevcut dalı gönderir.
+- Push için istenen GitHub kullanıcısı/token'ı kullanılmalı; Windows'taki başka
+  hesabın yetkisi hedef depo için geçerli sayılmamalıdır.
+- Kimlik bilgilerini remote URL'ye, kaynak dosyaya, Markdown'a veya log'a yazmayın.
+  Token'ı yalnızca tek işlemlik kimlik doğrulamasında kullanın ve kalıcı Git
+  kimlik deposunu değiştirmeden önce mevcut hesabın etkisini değerlendirin.
+- Commit yazarı ile push yapan hesap farklı kavramlardır. Gerektiğinde commit
+  kimliği tek komuta özel `git -c user.name=highkos -c user.email=<adres> commit`
+  ile belirlenebilir; bu işlem GitHub yetkisi vermez.
+
+#### 13.7.2 WinRM kapalıysa SMB + WMI/DCOM ile dağıtım
+
+2026-12-18 dağıtımında 5985 ve 5986 kapalı, **445 (SMB) açıktı**. WinRM IP
+kısıtını gevşetmeden §2.9'daki kurtarma kanalıyla dağıtım tamamlandı. Bu yol,
+`Deploy-Live.ps1` WinRM oturumu açamadığında kullanılabilir.
+
+```powershell
+$cred = Get-Credential Administrator
+New-PSDrive -Name BGDeploy -PSProvider FileSystem `
+    -Root '\\192.227.177.143\C$' -Credential $cred
+$opt = New-CimSessionOption -Protocol Dcom
+$cs = New-CimSession -ComputerName 192.227.177.143 `
+    -Credential $cred -SessionOption $opt
+```
+
+Uygulanan güvenli sıra:
+
+1. Yerelde Release paketini üret; model dosyaları ve `onnxruntime.dll` pakette
+   olmalı. Uzak ve yerel dosyaların SHA256'sını karşılaştırarak delta hesapla.
+   `.db`, `.db-wal`, `.db-shm`, `.pdb` ve `.xml` dosyalarını kopyalama.
+2. Değişen dosyaları zip'le; küçük parçalar hâlinde `BGDeploy:\Temp` altına
+   kopyala. Uzak PowerShell'i **DCOM üzerinden `Win32_Process.Create`** ile
+   başlatıp parçaları 1 MB'lık akış tamponuyla birleştir.
+3. Uygulama betiği değişen canlı dosyaları ayrı bir yedek klasöre alsın,
+   servisi durdurup dosyaları kopyalasın ve yeniden başlatsın.
+4. Sağlık kontrolü geçemezse yedek dosyaları geri kopyalayıp servisi yeniden
+   başlatsın. Başarı veya başarısızlık bağımsız log dosyasına yazılsın.
+5. Sonucu SMB üzerinden oku; DLL hash'lerini karşılaştır, servis/bellek ve
+   `Game rules`, `Bot brain`, `Cube adviser` satırlarını doğrula. Yerel ve
+   uzak geçici paketleri sil.
+
+**Önemli ayrıntılar:**
+
+- `New-CimSession` için `-SessionOption (New-CimSessionOption -Protocol Dcom)`
+  zorunludur; varsayılan yine WinRM'e gider.
+- DCOM ile başlatılan PowerShell'in standart çıktısı yerel oturuma dönmez.
+  Sağlık/servis/bellek sonucunu uzakta UTF-8 bir dosyaya `Set-Content` ile
+  yazıp SMB'den okuyun. `Invoke-CimMethod CIM_DataFile.Copy` kullanmak yerine
+  bu betik-yaklaşımı doğrulanmıştır.
+- Uzak paketler `C:\Temp\bgdeploy*`, yedekler `C:\Temp\bgbackup*` altında
+  tutulmalı; canlı dizinde `.db*` dosyalarına dokunulmamalıdır.
+- SMB'den okunan `Deployment finished` satırını `Select-String` veya
+  `Contains()` ile arayın; dizi için `-match` kullanmak yanlış zaman aşımı
+  kararı üretebilir.
+
+**18 Aralık 2026 ölçümü:** 9 DLL/yapılandırma dosyası (~954 KB) güncellendi,
+model dosyaları hash bazında aynı kaldı. Sağlık `ok`, servis `Running`, yerel
+ve canlı DLL hash'leri eşleşti; TavlaAI ile ONNX hamle/küp ağları aktif,
+boş RAM 598 MB idi. Yeniden başlatmadan sonra kullanıcı aynı maça version 13
+ile geri döndü. Uygulama betiği ve yedek, log'daki başlangıç bitiş kaydıyla
+kanıtlanmadan başarılı sayılmamalıdır.
+
+#### 13.7.3 RAM kısıtı — 4 GB host (zorunlu kural)
 
 Canlı makine **4 GB RAM**'e sahiptir ve oyun sunucusu, SQL Server ve IIS ile
 paylaşılır. Geçmişte 22 MB'lık paketi tek `Copy-Item` ile göndermek host'u

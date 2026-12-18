@@ -1770,3 +1770,37 @@ bağlantı dönüşü ve zamanlayıcı sonlanması için altı regresyon testi e
 oturumu testleri **64/64**, istemci-sunucu entegrasyonu **17/17**, tam paket **388/388**
 geçer. Test geri yüklemesini engelleyen `Microsoft.Bcl.Cryptography 10.0.2` güvenlik
 uyarısı da doğrudan bağımlılık **10.0.16**'ya yükseltilerek giderildi.
+
+---
+
+## ADR-055 — GitHub kimlik ayrımı ve WinRM'siz canlı dağıtım
+
+**Durum:** Kabul edildi. **Bağlam:** 18 Aralık 2026 dağıtımında doğru
+`highkos/BackgammonServer` URL'si kullanılırken Windows kimlik deposundaki
+`9997-highkos` hesabı nedeniyle push 403 döndü. Canlı host'ta WinRM kapalıydı;
+RUNBOOK'taki genel SMB/DCOM kurtarma örneği dağıtım adımlarını içermiyordu.
+
+**Kararlar.**
+
+1. **Depo ve hesap ayrı doğrulanır.** `origin` her zaman
+   `https://github.com/highkos/BackgammonServer` olmalı. Hata mesajındaki
+   kullanıcı depo sahibinden farklıysa URL'yi değiştirmek yerine kimlik
+   doğrulaması hedef kullanıcıyla yapılır. Token/parola remote'a, koda,
+   Markdown'a veya log'a yazılmaz; mevcut Windows kimlik deposu korunur.
+2. **WinRM kısıtı korunur.** 5985/5986 erişilemediğinde güvenlik duvarı
+   gevşetilmez. SMB (`C$`) dosya aktarımı, WMI/DCOM (`Win32_Process.Create`)
+   uzak betik çalıştırma için kullanılır. DCOM çıktıları uzak dosyaya
+   yazılıp SMB'den okunur.
+3. **Delta ve geri alma zorunludur.** Yerel/uzak SHA256 karşılaştırmasıyla
+   yalnız değişen dosyalar gönderilir. Uzak betik kopyadan önce yedek alır,
+   sağlık geçemezse eski dosyaları geri yükler. Veritabanı dosyaları dağıtımın
+   dışındadır; geçici paketler işlem sonunda silinir.
+4. **Doğrulama canlı kanıta dayanır.** Servis `Running`, `/health` `ok`, DLL
+   hash eşleşmesi, ONNX motor/ağ logları, boş RAM ve mümkünse kullanıcının
+   aynı maça dönüşü birlikte kontrol edilir.
+
+**Sonuç.** 9 dosya (~954 KB) canlıya aktarıldı, 388 Release testi geçti,
+`c25a329` `highkos/BackgammonServer:master` dalına gönderildi. Servis sağlıklı,
+TavlaAI ve ONNX hamle/küp ağları aktif, boş RAM 598 MB ve maç kurtarma canlıda
+doğrulandı. Yeniden üretilebilir komutlar ve ölçümler RUNBOOK §13.7.1–13.7.2'de
+bulunur; gizli bilgi içermez.
